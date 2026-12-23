@@ -352,15 +352,34 @@ Still to do, with the VM of milestone 5:
       written is refused. The update loop is counted.
 - [ ] A way for the embedder to register its own syscalls without forking
       the dispatcher.
-- [ ] Guest SDK in Rust for `riscv32imc-unknown-none-elf`: entry point,
-      syscall wrappers, panic handler. Port of `mini-c-sdk`, in its own
-      crate.
+- [x] Guest SDK in Rust for `riscv32imc-unknown-none-elf`: entry point,
+      linker script, syscall wrappers, panic handler. Port of
+      `mini-c-sdk`, in `sdk/`: the crate `vanadium-rs-sdk`, with example
+      guests in `sdk/guests/` and, in `sdk/runner/`, a loader and a flat
+      machine on the interpreter that run them in tests. Not published
+      yet.
 - [ ] Packaging tool: ELF to application package, replacing
       `convertElf.py` and the build half of the HSM simulator.
 
 Done when a guest written in Rust with the SDK, and one written in C with
 upstream's SDK, both hash a message with the syscall and send the digest
 to the host, and the digest is right.
+
+Verified so far, with the system calls of the runner and of upstream's
+machines, not yet those of this crate:
+
+- the nine example guests (hello, echo and reverse, Keccak-256, a
+  100 KiB allocation, debug, and four ways of stopping) give the same
+  output and exit code on the runner and on upstream's test VM, and
+  those that fit it on upstream's streaming VM, which packages the ELF
+  files as the linker script makes them;
+- upstream's C test guest, and a C guest that hashes with upstream's SDK,
+  give on the runner what they give on upstream's VM;
+- a guest that cannot panic links no panic or formatting code: the hello
+  guest is 52 bytes of code.
+
+`sdk/tools/compare-upstream.sh` runs these comparisons, and
+`tools/check-upstream.sh` calls it.
 
 ## 8. Fault-injection evidence
 

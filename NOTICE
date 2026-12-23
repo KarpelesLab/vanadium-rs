@@ -104,6 +104,43 @@ In host/ (the crate vanadium-rs-host, which is not published):
 - host/testdata/*.txt (tests only): output of upstream's hsm_sim.c and
   VM, run by host/tools/upstream/.
 
+In sdk/ (the guest SDK, its example guests and their runner, which are
+not published):
+
+- sdk/src/riscv.rs, from mini-c-sdk/risc-v/start.S and
+  mini-c-sdk/risc-v/ecall-macros.h: the entry point rewritten in Rust
+  global_asm (global pointer, call main, exit with its result); one
+  ecall function in place of the ECALLn macros, with t0 and a0-a2
+  declared as changed; a panic handler added.
+- sdk/src/lib.rs and sdk/src/calls.rs, from mini-c-sdk/ecall.h,
+  mini-c-sdk/api/ecall-nr.h, mini-c-sdk/api/ecall-params.h and
+  mini-c-sdk/risc-v/ecall-riscv.c: the system calls as safe Rust
+  functions over slices; calls split or refused at the sizes the machines
+  accept; boolean results not read.
+- sdk/src/keccak.rs, from mini-c-sdk/ecall.h and
+  vm/thirdparty/sha3/sha3.h: the layout of sha3_ctx_t as a Rust struct,
+  behind a hasher type.
+- sdk/vanadium.ld: new; addresses and page size from
+  vm/tests/streaming/alloc_app.h and vm/src/page.h.
+- sdk/guests/src/bin/alloc.rs, from vm/tests/streaming/alloc_app.h: the
+  hand-assembled application rewritten in Rust, same memory and same
+  result.
+- sdk/runner/src/machine.rs and sdk/runner/src/main.rs, from
+  vm/tests/vm.c and vm/src/ecall_dispatcher.c, ecall_debug.c,
+  ecall_demo.c, ecall_keccak256.c: memory map, system calls, command line
+  and output rewritten in Rust around the interpreter of this port; send
+  bounded as in vm/src/stream.c; instructions fetched from the code only.
+- sdk/runner/src/keccak.rs: context layout from
+  vm/thirdparty/sha3/sha3.h; the permutation and the sponge are written
+  from FIPS 202.
+- sdk/tools/compare-upstream.sh, from vm/tests/build.sh,
+  vm/tests/streaming/Makefile, mini-c-sdk/risc-v/build.sh and
+  mini-c-sdk/test/build.sh: their command lines, out of tree, for
+  RV32IMC.
+- sdk/tools/stream-vm/harness.c, from vm/tests/streaming/test_stream.c:
+  its launch sequence, for an ELF file. It includes and links upstream
+  sources from a checkout at build time and copies none.
+
 The GlitchShield library that ph-vanadium contains is ported separately,
 as the glitchshield crate, which this port will use:
 

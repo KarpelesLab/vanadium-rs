@@ -143,6 +143,46 @@ jobs:
       - name: cargo doc --no-deps --all-features
         run: cargo doc --workspace --no-deps --all-features
 
+  # The guest SDK is a Cargo project of its own (sdk/), and its example
+  # guests one more (sdk/guests/): they build for the guest only.
+  sdk:
+    name: Guest SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: riscv32imc-unknown-none-elf
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: sdk
+          workspaces: |
+            sdk
+            sdk/guests
+
+      - name: Format
+        run: |
+          cargo fmt --all --check --manifest-path sdk/Cargo.toml
+          cargo fmt --check --manifest-path sdk/guests/Cargo.toml
+
+      - name: Clippy (SDK and runner)
+        working-directory: sdk
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Clippy (guests)
+        working-directory: sdk/guests
+        run: cargo clippy --release -- -D warnings
+
+      # The runner builds the guests and runs them on the interpreter.
+      - name: Test
+        working-directory: sdk
+        run: cargo test --workspace
+
   upstream:
     name: Against upstream's C code
     runs-on: ubuntu-latest

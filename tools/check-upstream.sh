@@ -13,7 +13,10 @@
 #
 # The checkout has to be at the commit of tools/upstream-commit. Nothing
 # is written in it: everything is compiled in a temporary directory.
-# Needs a C compiler ($CC, or cc), rustfmt and cargo.
+# Needs a C compiler ($CC, or cc), rustfmt and cargo. The guests of sdk/
+# are compared too if there is a RISC-V GCC with newlib ($RISCV_PREFIX,
+# default riscv64-unknown-elf-) and the Rust target
+# riscv32imc-unknown-none-elf; without them that part is skipped.
 
 set -eu
 
@@ -55,5 +58,22 @@ VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test upstream
 echo "== the interpreter against upstream's"
 CPU_ORACLE="$build/cpu/cpu-oracle" CPU_ORACLE_COUNT="${CPU_ORACLE_COUNT:-1000000}" \
     cargo test --release --test cpu_oracle -- --ignored
+
+echo "== the guests of sdk/ on upstream's machines"
+riscv_gcc="${RISCV_PREFIX:-riscv64-unknown-elf-}gcc"
+riscv_lib=$(rustc --print target-libdir --target riscv32imc-unknown-none-elf 2>/dev/null || true)
+if ! command -v "$riscv_gcc" >/dev/null 2>&1; then
+    echo "skipped: no $riscv_gcc"
+elif [ -z "$riscv_lib" ] || [ ! -d "$riscv_lib" ]; then
+    echo "skipped: the Rust target riscv32imc-unknown-none-elf is not installed"
+else
+    # The SDK is a Cargo project of its own: it gets a build directory of
+    # its own too, next to the one this script was given, if any.
+    if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+        CARGO_TARGET_DIR="$CARGO_TARGET_DIR/sdk"
+        export CARGO_TARGET_DIR
+    fi
+    sdk/tools/compare-upstream.sh "$upstream" "$build/sdk" | tail -n 1
+fi
 
 echo "== ok"
