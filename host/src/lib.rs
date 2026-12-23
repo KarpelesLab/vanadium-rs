@@ -9,3 +9,4 @@
 
 pub mod platform;
 pub mod test_keys;
+pub mod tree;
