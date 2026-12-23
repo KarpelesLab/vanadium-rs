@@ -20,14 +20,14 @@ use super::*;
 
 /// What a run left, in the terms of the vectors.
 #[derive(Debug, PartialEq, Eq)]
-struct Left {
+pub(super) struct Left {
     /// What upstream's `vh_run`, `vh_halt_cause` and `vh_exit_code` say.
-    reported: (Run, u32, u32),
-    pc: u32,
-    regs: [u32; 32],
-    output: Vec<u8>,
+    pub reported: (Run, u32, u32),
+    pub pc: u32,
+    pub regs: [u32; 32],
+    pub output: Vec<u8>,
     /// FNV-1a of the data, of the stack and of the heap.
-    memory: [u32; 3],
+    pub memory: [u32; 3],
 }
 
 /// Upstream's `VH_CAUSE_*` for a cause of this port.
@@ -62,7 +62,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 }
 
 /// The bytes of a string of hex digits.
-fn bytes(hex: &str) -> Vec<u8> {
+pub(super) fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
@@ -103,7 +103,7 @@ impl Left {
     }
 
     /// What this machine left.
-    fn of(ran: &Ran) -> Self {
+    pub fn of(ran: &Ran) -> Self {
         Self {
             reported: reported(ran.outcome),
             pc: ran.cpu.pc,
@@ -133,7 +133,7 @@ fn run<T: Table>(set: &Set, case: &Case) -> Ran {
 /// upstream's harness stores it when it is built for a 32-bit host: a C
 /// `bool`, which is one byte of `a0`. The three other bytes of `a0` keep
 /// what they held, the address of the buffer.
-struct OneByte;
+pub(super) struct OneByte;
 
 impl Table for OneByte {
     fn table<M: Machine>() -> Vec<Syscall<M>> {

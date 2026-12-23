@@ -19,7 +19,9 @@ use super::*;
 use crate::cpu::reg::{A0, A1, A2, SP, T0, T1};
 use crate::halt::{Outcome, STEP_EXIT};
 
+mod model;
 mod programs;
+mod property;
 mod upstream;
 mod vectors;
 
@@ -172,10 +174,14 @@ impl Arena {
 
     /// Is every byte of every secret as it was?
     fn secrets_intact(&self) -> bool {
-        let sections: Vec<Range<usize>> = (0..4).map(|index| self.range(index)).collect();
-        self.bytes.iter().enumerate().all(|(at, &byte)| {
-            sections.iter().any(|section| section.contains(&at)) || byte == SECRET_BYTE
-        })
+        // The one before the code, then the one after each section.
+        let starts = [0]
+            .into_iter()
+            .chain((0..4).map(|index| self.range(index).end));
+        let mut secrets = starts.map(|start| &self.bytes[start..start + SECRET_SIZE]);
+        let intact = secrets.all(|secret| secret == [SECRET_BYTE; SECRET_SIZE]);
+        // And nothing else is in the arena.
+        intact && self.range(3).end + SECRET_SIZE == self.bytes.len()
     }
 }
 
@@ -399,8 +405,39 @@ mod asm {
     /// `c.li a0, 21`.
     pub const C_LI_A0_21: u16 = 0x4555;
 
-    fn i_type(imm: u32, rs1: usize, funct3: u32, rd: usize, opcode: u32) -> u32 {
+    pub fn i_type(imm: u32, rs1: usize, funct3: u32, rd: usize, opcode: u32) -> u32 {
         (imm & 0xfff) << 20 | (rs1 as u32) << 15 | funct3 << 12 | (rd as u32) << 7 | opcode
+    }
+
+    pub fn r_type(funct7: u32, rs2: usize, rs1: usize, funct3: u32, rd: usize) -> u32 {
+        funct7 << 25
+            | (rs2 as u32) << 20
+            | (rs1 as u32) << 15
+            | funct3 << 12
+            | (rd as u32) << 7
+            | 0x33
+    }
+
+    /// A conditional branch of `offset` bytes.
+    pub fn branch(funct3: u32, rs1: usize, rs2: usize, offset: u32) -> u32 {
+        (offset >> 12 & 1) << 31
+            | (offset >> 5 & 0x3f) << 25
+            | (rs2 as u32) << 20
+            | (rs1 as u32) << 15
+            | funct3 << 12
+            | (offset >> 1 & 0xf) << 8
+            | (offset >> 11 & 1) << 7
+            | 0x63
+    }
+
+    /// `jal rd, offset`.
+    pub fn jal(rd: usize, offset: u32) -> u32 {
+        (offset >> 20 & 1) << 31
+            | (offset >> 1 & 0x3ff) << 21
+            | (offset >> 11 & 1) << 20
+            | (offset >> 12 & 0xff) << 12
+            | (rd as u32) << 7
+            | 0x6f
     }
 
     pub fn lui(rd: usize, upper: u32) -> u32 {
