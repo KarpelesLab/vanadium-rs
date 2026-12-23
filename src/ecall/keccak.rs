@@ -37,6 +37,8 @@ mod kat;
 pub(crate) mod reference;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors;
 
 /// Size of the context of a Keccak-256 hash in guest memory, in bytes:
 /// upstream's `sizeof(SHA3_CTX)`.

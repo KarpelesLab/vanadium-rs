@@ -23,6 +23,8 @@ use crate::ecall::number::{KECCAK256_FINAL, KECCAK256_INIT, KECCAK256_UPDATE};
 use crate::ecall::on_flat::{Arena, CODE, DATA, HEAP, Layout, PROGRAM_SIZE, Rng, STACK};
 use crate::halt::Outcome;
 
+mod upstream;
+
 const SIZE: usize = KECCAK256_CONTEXT_SIZE;
 
 /// Where `rest` is in a context.
