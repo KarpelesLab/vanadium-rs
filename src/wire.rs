@@ -11,6 +11,47 @@
 //! layout follows from the request it answers. Integers are little-endian
 //! and nothing is padded.
 //!
+//! | Command | Request | Response |
+//! |---|---|---|
+//! | [`RequestPage`](Command::RequestPage) | [`page_request`] | [`PageResponse`]; for a page of a writeable section, a [`Proof`](crate::proof::Proof) follows |
+//! | [`CommitPage`](Command::CommitPage) | [`CommitRequest`] | a [`Proof`](crate::proof::Proof): [`parse_commit_response`] |
+//! | [`SendBuffer`](Command::SendBuffer) | [`SendRequest`] | empty: [`parse_empty_response`] |
+//! | [`RecvBuffer`](Command::RecvBuffer) | [`recv_request`] | raw bytes: [`parse_recv_response`] |
+//! | [`Exit`](Command::Exit) | [`exit_request`] | empty |
+//! | [`Fatal`](Command::Fatal) | [`fatal_request`] | empty |
+//! | [`RequestManifest`](Command::RequestManifest) | [`manifest_request`] | the manifest: [`Manifest::parse`] |
+//!
+//! Both ends are here. The device builds requests and parses responses.
+//! A host (the simulator, a test) parses requests with [`Request::parse`]
+//! and builds responses with [`PageResponse::write_read_only`],
+//! [`PageResponse::write_writeable`], [`write_commit_response`],
+//! [`write_recv_response`] and [`Manifest::write`].
+//!
+//! ```
+//! use vanadium_rs::wire::{PAGE_RESPONSE_SIZE, PageResponse, Request, page_request};
+//!
+//! // The device asks for a page of the code section.
+//! let request = page_request(0x0001_0000);
+//!
+//! // The host finds out what is asked, and builds the reply.
+//! assert_eq!(
+//!     Request::parse(&request)?,
+//!     Request::RequestPage { addr: 0x0001_0000 }
+//! );
+//! let stored = PageResponse {
+//!     data: &[0x13; 256],
+//!     counter: 0,
+//!     mac: &[0xaa; 32],
+//! };
+//! let mut reply = [0; PAGE_RESPONSE_SIZE];
+//! let len = stored.write_read_only(&mut reply)?;
+//!
+//! // The device takes the reply apart. It has not verified anything yet.
+//! let page = PageResponse::parse_read_only(&reply[..len])?;
+//! assert_eq!(page, stored);
+//! # Ok::<(), vanadium_rs::wire::WireError>(())
+//! ```
+//!
 //! The types are the port of the structs of upstream's `vm/src/stream.h`.
 //! Upstream casts packed structs, which is right on a little-endian machine
 //! only; here every field is read and written explicitly.
@@ -33,6 +74,24 @@
 //! afterwards, in the hardened domain, on the parsed values. A refusal
 //! here is not a security decision, which is why nothing in this module is
 //! hardened.
+//!
+//! # Stricter than upstream
+//!
+//! Where upstream's parser accepts more than upstream's own honest peer
+//! sends, the parser here accepts only what the peer sends:
+//!
+//! * [`PageResponse::parse_read_only`]: no byte after the 292 of the page.
+//! * [`parse_recv_response`]: no more bytes than were asked for.
+//! * [`parse_empty_response`], for the reply to a send and to an exit:
+//!   empty.
+//! * [`Request::parse`]: nothing after the command of a manifest request
+//!   or of a fatal request, and no send of more than [`SEND_MAX_SIZE`]
+//!   bytes.
+//!
+//! One place is as upstream has it, because it is
+//! [`Proof`](crate::proof::Proof)'s: in a proof node, any side byte but
+//! `L` is read as the right side, where upstream's host sends `L` or `R`.
+//! Such a proof parses, and the builders here write `R` for that node.
 
 use crate::PAGE_SIZE;
 use crate::platform::SHA256_SIZE;
@@ -40,6 +99,7 @@ use crate::proof::{Entry, MAX_PROOF_SIZE};
 
 mod manifest;
 mod request;
+mod response;
 
 pub use manifest::{
     MANIFEST_NAME_SIZE, MANIFEST_SIZE, MANIFEST_VERSION, MANIFEST_VERSION_STRING_SIZE, Manifest,
@@ -48,6 +108,10 @@ pub use manifest::{
 pub use request::{
     Command, CommitRequest, Request, SendRequest, exit_request, fatal_request, manifest_request,
     page_request, recv_request,
+};
+pub use response::{
+    PageResponse, parse_commit_response, parse_empty_response, parse_recv_response,
+    write_commit_response, write_recv_response,
 };
 
 /// Size of the command id that starts every request, in bytes.
@@ -183,6 +247,15 @@ impl<'a> Writer<'a> {
             *to = *from;
         }
         self.len = end;
+        Ok(())
+    }
+
+    /// Changes the byte written at `index`.
+    fn patch(&mut self, index: usize, byte: u8) -> Result<(), WireError> {
+        if index >= self.len {
+            return Err(WireError::Buffer);
+        }
+        *self.buf.get_mut(index).ok_or(WireError::Buffer)? = byte;
         Ok(())
     }
 

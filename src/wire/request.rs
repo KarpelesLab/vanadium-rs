@@ -80,9 +80,9 @@ const fn command_u32(command: Command, value: u32) -> [u8; COMMAND_SIZE + 4] {
 /// Builds the request for the page at `addr`.
 ///
 /// The reply is parsed with
-/// `PageResponse::parse_read_only`
+/// [`PageResponse::parse_read_only`](super::PageResponse::parse_read_only)
 /// or
-/// `PageResponse::parse_writeable`,
+/// [`PageResponse::parse_writeable`](super::PageResponse::parse_writeable),
 /// according to the section of `addr`.
 pub const fn page_request(addr: u32) -> [u8; PAGE_REQUEST_SIZE] {
     command_u32(Command::RequestPage, addr)
@@ -96,7 +96,7 @@ pub const fn manifest_request() -> [u8; MANIFEST_REQUEST_SIZE] {
 
 /// Builds the request for at most `max_size` bytes that the guest
 /// receives. The reply is parsed with
-/// `parse_recv_response`.
+/// [`parse_recv_response`](super::parse_recv_response).
 ///
 /// A reply is never longer than the buffer it is received in: there is no
 /// use asking for more than that.
@@ -131,7 +131,7 @@ pub const fn fatal_request() -> [u8; FATAL_REQUEST_SIZE] {
 /// 3. sends the buffer, whole.
 ///
 /// The reply is parsed with
-/// `parse_commit_response`.
+/// [`parse_commit_response`](super::parse_commit_response).
 ///
 /// Port of upstream's `struct cmd_commit_page_s`.
 #[derive(Debug)]
@@ -194,7 +194,7 @@ impl<'a> CommitRequest<'a> {
 /// [`new`](Self::new) writes the command and the size, the caller
 /// [`push`](Self::push)es the bytes, page after page, and
 /// [`finish`](Self::finish) gives the request to send. The reply is empty:
-/// `parse_empty_response`.
+/// [`parse_empty_response`](super::parse_empty_response).
 ///
 /// Port of upstream's `struct cmd_send_buffer_s`.
 #[derive(Debug)]
