@@ -315,6 +315,89 @@ fn what_is_not_a_request_is_refused() {
     assert_eq!(server.pages().len(), 5);
 }
 
+/// Nothing that a request can contain stops the server, and whatever it
+/// accepted, its tree stays the one of the pages that it stores.
+#[test]
+fn requests_of_any_shape_are_answered_or_refused() {
+    let mut server = server();
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) % below
+    };
+    let lengths = [2, 4, 6, 10, COMMIT_REQUEST_SIZE as u64, 518];
+    let pages = [
+        CODE_START,
+        DATA_START,
+        DATA_START + 0x100,
+        HEAP_START,
+        STACK_PAGE,
+        0,
+    ];
+
+    let (mut answered, mut refused) = (0, 0);
+    for _ in 0..40_000 {
+        // Any bytes, of any length: but most often a command that exists,
+        // the length of a request, the address of a page and a counter
+        // that can be the next, so that the checks behind are reached.
+        let len = match random(4) {
+            0 => random(600),
+            _ => lengths[random(6) as usize] + random(8) / 7,
+        } as usize;
+        let mut request: Vec<u8> = (0..len).map(|_| random(256) as u8).collect();
+        if len >= 2 && random(8) != 0 {
+            request[..2].copy_from_slice(&[0x01, 0x60 + random(9) as u8]);
+        }
+        if len >= 6 && random(4) != 0 {
+            let addr = pages[random(6) as usize] + (random(16) / 15) as u32;
+            request[2..6].copy_from_slice(&addr.to_le_bytes());
+        }
+        if len >= 10 && random(4) != 0 {
+            request[6..10].copy_from_slice(&(random(5) as u32).to_le_bytes());
+        }
+        let capacity = match random(4) {
+            0 => random(1400) as usize,
+            _ => MAX_RESPONSE_SIZE,
+        };
+
+        match ask_with(&mut server, &request, capacity) {
+            Ok(reply) => {
+                assert!(reply.len() <= capacity);
+                answered += 1;
+            }
+            Err(TransportError) => refused += 1,
+        }
+    }
+    // Both happened, and pages were committed.
+    assert!(answered > 1_000 && refused > 1_000, "{answered} {refused}");
+    assert!(server.tree().len() > 3);
+    assert!(
+        server
+            .tree()
+            .entries()
+            .iter()
+            .any(|entry| entry.counter > 1)
+    );
+
+    // A device that starts from the tree as it is now accepts every page
+    // that the host serves.
+    let tree = server.tree().clone();
+    let mut trusted = server.manifest().clone();
+    trusted.tree_root = tree.root();
+    trusted.tree_size = u32::try_from(tree.len()).unwrap();
+    trusted.last_entry = tree.last().unwrap();
+    let mut device = Device::new(&trusted);
+    for entry in tree.entries() {
+        let reply = ask(&mut server, &page_request(entry.addr)).unwrap();
+        let (page, _) = PageResponse::parse_writeable(&reply).unwrap();
+        assert_eq!(page.counter, entry.counter);
+        assert_eq!(server.page(entry.addr).unwrap().counter, entry.counter);
+        assert!(device.verify(*entry, &reply), "page {:08x}", entry.addr);
+    }
+}
+
 #[test]
 fn the_manifest_needs_room() {
     let mut server = server();
