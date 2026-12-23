@@ -142,3 +142,33 @@ jobs:
 
       - name: cargo doc --no-deps --all-features
         run: cargo doc --workspace --no-deps --all-features
+
+  upstream:
+    name: Against upstream's C code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: upstream
+
+      # The port follows one commit of ph-vanadium: tools/upstream-commit.
+      - name: Fetch upstream at the commit the port follows
+        run: |
+          git init -q "$RUNNER_TEMP/ph-vanadium"
+          git -C "$RUNNER_TEMP/ph-vanadium" fetch -q --depth 1 \
+            https://github.com/ZKNoxHQ/ph-vanadium.git "$(cat tools/upstream-commit)"
+          git -C "$RUNNER_TEMP/ph-vanadium" checkout -q FETCH_HEAD
+
+      # Regenerates the checked-in outputs of upstream's code and runs the
+      # tests that build it: upstream's VM against the host of this
+      # repository, and the interpreter against upstream's.
+      - name: Compare with upstream
+        run: tools/check-upstream.sh "$RUNNER_TEMP/ph-vanadium"

@@ -460,4 +460,8 @@ Open questions, each to be settled in the milestone named.
    a MAC and never holds the key), or the embedder is given a way to
    register what to wipe.
 7. **Following upstream.** Upstream is young (eight commits). Pin
-   `dad78ec` until milestone 6 passes, then review what changed.
+   `dad78ec` until milestone 6 passes, then review what changed. The
+   commit is in `tools/upstream-commit`; `tools/check-upstream.sh`
+   regenerates every checked-in output of upstream's code from a
+   checkout at that commit and runs the tests that build it, locally
+   and in CI.
