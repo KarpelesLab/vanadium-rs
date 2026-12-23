@@ -25,8 +25,10 @@ use crate::window::Window;
 // --- panic paths -----------------------------------------------------------
 
 /// The addresses that the code of `function` transfers control to with a
-/// direct jump, branch or call. A linear sweep: data in the code (a
-/// literal pool) is decoded too, and at worst adds a target.
+/// direct jump, branch or call. A linear sweep, over the literal pools
+/// that the image declares: one of their words read as a branch is a
+/// target that the code never has (half of `GsBool`'s constants are the
+/// encoding of a Thumb conditional branch).
 fn targets(image: &Image, function: &Symbol) -> Vec<u32> {
     let base = function.addr.wrapping_sub(crate::abi::FLASH_BASE) as usize;
     let Some(code) = image.flash.bytes.get(base..base + function.size as usize) else {
@@ -42,6 +44,14 @@ fn targets(image: &Image, function: &Symbol) -> Vec<u32> {
     let mut upper: Option<(u8, u32)> = None;
     while at + 2 <= code.len() {
         let pc = function.addr + at as u32;
+        if image
+            .pools
+            .iter()
+            .any(|(start, end)| (*start..*end).contains(&pc))
+        {
+            at += 2;
+            continue;
+        }
         let low = half(at);
         let len = image.arch.insn_len(low) as usize;
         let raw = if len == 4 {
@@ -297,6 +307,7 @@ mod tests {
                 })
                 .collect(),
             objects: Vec::new(),
+            pools: Vec::new(),
             sections: Vec::new(),
         }
     }
@@ -388,6 +399,30 @@ mod tests {
         assert_eq!(callers[0].0, FUNCTIONS[1].0);
         assert_eq!(callers[0].1, FUNCTIONS[2].0);
         assert!(check_panics(&image).is_ok());
+    }
+
+    /// A word of a literal pool that reads as a branch is not one:
+    /// `0xF692D88C`, a constant of `GsBool`, has `bhi` in its low half.
+    #[test]
+    fn a_literal_pool_is_not_code() {
+        // clean: bx lr ; nop ; the pool ; update, OUTLINED: bx lr ; nop ...
+        let halves: [u16; 14] = [
+            0x4770, 0x46C0, 0xD808, 0xF692, // bx lr ; nop ; bhi 0x18 ; ...
+            0x4770, 0x46C0, 0x4770, 0x46C0, //
+            0x4770, 0x46C0, 0x4770, 0x46C0, //
+            0x4770, 0x46C0, // panic_fmt, at 0x18
+        ];
+        let code: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
+        let mut image = image(Arch::Thumbv6m, &code, &FUNCTIONS[..4]);
+        // read as code, the pool is a branch of `clean` into the panic
+        let callers = panic_callers(&image);
+        assert_eq!(callers.len(), 1, "{callers:?}");
+        assert_eq!(callers[0].0, FUNCTIONS[0].0);
+        assert!(check_panics(&image).is_err());
+        // declared, it is skipped
+        image.pools = vec![(FLASH_BASE + 4, FLASH_BASE + 8)];
+        assert!(panic_callers(&image).is_empty());
+        assert_eq!(check_panics(&image).unwrap(), "no panic path");
     }
 
     #[test]

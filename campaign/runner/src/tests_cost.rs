@@ -35,6 +35,7 @@ fn image(arch: Arch, code: &[u8], symbols: &[(&str, u32, u32)]) -> Image {
             })
             .collect(),
         objects: Vec::new(),
+        pools: Vec::new(),
         sections: Vec::new(),
     }
 }

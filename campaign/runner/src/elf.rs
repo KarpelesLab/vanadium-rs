@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/elf.rs: the data objects of the symbol table are kept too (`objects`)
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/elf.rs: the data objects of the symbol table are kept too (`objects`), and the literal pools that the ARM mapping symbols mark (`pools`)
 //! Minimal ELF32 little-endian loader: `PT_LOAD` segments and the
 //! function symbols, nothing else.
 
@@ -39,6 +39,10 @@ pub struct Image {
     pub symbols: Vec<Symbol>,
     /// Data object symbols: the statics of the image.
     pub objects: Vec<Symbol>,
+    /// Data in the code, as `(start, end)` addresses sorted by address:
+    /// the literal pools of a Thumb image, from its mapping symbols (`$d`
+    /// to the next `$t`). Empty for RV32, which has none.
+    pub pools: Vec<(u32, u32)>,
     /// Allocated, non-empty sections, in file order.
     pub sections: Vec<Section>,
 }
@@ -136,6 +140,8 @@ impl Image {
 
         let mut symbols = Vec::new();
         let mut objects = Vec::new();
+        // ARM mapping symbols: `(address, is data)`.
+        let mut mapping = Vec::new();
         for i in 0..shnum {
             let sh = shoff + i * shentsize;
             if u32_at(data, sh + 4)? != 2 {
@@ -148,12 +154,19 @@ impl Image {
                 let is_func = sym[12] & 0xF == 2;
                 let is_object = sym[12] & 0xF == 1;
                 let size = u32_at(sym, 8)?;
-                if !(is_func || is_object) || size == 0 {
-                    continue;
-                }
                 let name_off = u32_at(sym, 0)? as usize;
                 let name = strtab.get(name_off..).unwrap_or(&[]);
                 let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+                // `$d` and `$t`, alone or followed by `.` and a suffix
+                if arch == Arch::Thumbv6m
+                    && let [b'$', kind @ (b'd' | b't'), rest @ ..] = &name[..end]
+                    && matches!(rest, [] | [b'.', ..])
+                {
+                    mapping.push((u32_at(sym, 4)?, *kind == b'd'));
+                }
+                if !(is_func || is_object) || size == 0 {
+                    continue;
+                }
                 // bit 0 of the address of a Thumb function is the Thumb
                 // bit, not part of the address
                 let thumb_bit = (arch == Arch::Thumbv6m && is_func) as u32;
@@ -166,6 +179,25 @@ impl Image {
             }
         }
         symbols.sort_by_key(|s| s.addr);
+
+        // A pool goes from a `$d` to the next `$t`; the last one, to the
+        // end of the flash.
+        mapping.sort_unstable();
+        let mut pools: Vec<(u32, u32)> = Vec::new();
+        let mut open = None;
+        for (addr, is_data) in mapping {
+            match (open, is_data) {
+                (None, true) => open = Some(addr),
+                (Some(start), false) => {
+                    pools.push((start, addr));
+                    open = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(start) = open {
+            pools.push((start, FLASH_BASE + FLASH_SIZE));
+        }
 
         // ARMv6-M reset: the core loads SP and PC from the first two
         // words of the vector table, at the start of the flash.
@@ -190,6 +222,7 @@ impl Image {
             ram,
             symbols,
             objects,
+            pools,
             sections,
         })
     }
