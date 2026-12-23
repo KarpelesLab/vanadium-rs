@@ -8,13 +8,16 @@
 #                 host/testdata/ (vectors.c);
 #   vm            upstream's VM, served over two pipes (vm.c);
 #   test_tamper   upstream's own test of two dishonest hosts, as it is:
-#                 what the same two hosts must get from `vm`.
+#                 what the same two hosts must get from `vm`;
+#   host          upstream's HSM and host, honest or one of those two,
+#                 serving a device over two pipes (host.c).
 #
 #   host/tools/upstream/build.sh <ph-vanadium checkout> <build directory>
 #
 # Nothing is written in the checkout: the programs are compiled in the
 # build directory, from the sources of the checkout. Needs a C compiler
-# ($CC, or cc). generate.sh and the test host/tests/upstream.rs call this.
+# ($CC, or cc). generate.sh and the tests host/tests/upstream.rs and
+# host/tests/vm_upstream.rs call this.
 
 set -eu
 
@@ -73,5 +76,12 @@ compile -o "$build/vectors" "$build/vectors.o" "$@" "$build/platform_crypto.o"
 
 # test_tamper: upstream's test and upstream's host, unchanged.
 compile -o "$build/test_tamper" "$upstream/vm/tests/streaming/test_tamper.c" "$@" \
+    "$std/platform_crypto.c" "$std/platform_io.c" "$std/platform_selftest.c" \
+    "$std/hsm_sim.c"
+
+# host: host.c includes upstream's test_tamper.c for its two hosts, and
+# is linked with what that test is linked with.
+compile -Wall -Wextra -c -o "$build/host.o" "$here/host.c"
+compile -o "$build/host" "$build/host.o" "$@" \
     "$std/platform_crypto.c" "$std/platform_io.c" "$std/platform_selftest.c" \
     "$std/hsm_sim.c"
