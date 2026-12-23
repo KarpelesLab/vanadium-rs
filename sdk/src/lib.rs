@@ -13,7 +13,8 @@
 //!
 //! The system calls of the machine are safe functions: [`debug`],
 //! [`exit`], [`send`], [`recv`], and the two demonstration calls,
-//! [`host_add`] and [`reverse`].
+//! [`host_add`] and [`reverse`]. [`Keccak256`] hashes with the three
+//! Keccak-256 calls.
 //!
 //! On a target that is not the guest, the crate compiles, without entry
 //! point nor panic handler, and every system call panics.
@@ -29,11 +30,13 @@ mod arch;
 mod arch;
 
 mod calls;
+mod keccak;
 
 pub use calls::{
     DEBUG_MAX_SIZE, DebugWriter, IO_MAX_SIZE, SEND_MAX_SIZE, debug, exit, host_add, recv,
     recv_exact, reverse, send,
 };
+pub use keccak::{Keccak256, keccak256};
 
 /// The numbers of the system calls: upstream's `api/ecall-nr.h`.
 pub mod nr {
