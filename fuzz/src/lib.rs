@@ -23,6 +23,14 @@ pub mod input;
 pub mod memory;
 pub mod tamper;
 
+pub mod wire;
+
+/// A target of the library: its name and its `run`.
+pub type Target = (&'static str, fn(&[u8]));
+
+/// The targets of the library.
+pub const TARGETS: [Target; 1] = [("wire", wire::run)];
+
 use glitchshield::{FlowSig, GsBool};
 
 /// Installs a glitch handler that aborts the process, which the fuzzer
