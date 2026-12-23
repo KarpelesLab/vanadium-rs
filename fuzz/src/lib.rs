@@ -24,13 +24,18 @@ pub mod memory;
 pub mod tamper;
 
 pub mod merkle;
+pub mod pager_host;
 pub mod wire;
 
 /// A target of the library: its name and its `run`.
 pub type Target = (&'static str, fn(&[u8]));
 
 /// The targets of the library.
-pub const TARGETS: [Target; 2] = [("merkle", merkle::run), ("wire", wire::run)];
+pub const TARGETS: [Target; 3] = [
+    ("merkle", merkle::run),
+    ("pager_host", pager_host::run),
+    ("wire", wire::run),
+];
 
 use glitchshield::{FlowSig, GsBool};
 

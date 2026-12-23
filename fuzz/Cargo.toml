@@ -39,6 +39,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pager_host"
+path = "fuzz_targets/pager_host.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wire"
 path = "fuzz_targets/wire.rs"
 test = false
