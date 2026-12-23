@@ -1,0 +1,118 @@
+// Copyright the vanadium-rs contributors.
+// Rust port of ph-vanadium by ZKNox (see NOTICE).
+// SPDX-License-Identifier: Apache-2.0
+
+//! The platform: what the VM core needs from the device it runs on.
+//!
+//! Everything security-relevant that depends on the device is behind the
+//! [`Platform`] trait: the cryptographic primitives, the device keystore,
+//! the verification of the manifest signature and the transport to the
+//! untrusted host. The core never touches hardware.
+//!
+//! The trait is the port of upstream's `vm/src/platform.h`.
+
+use glitchshield::GsBool;
+
+use crate::PAGE_SIZE;
+
+/// Size of a SHA-256 digest, and of an HMAC-SHA256 tag, in bytes.
+pub const SHA256_SIZE: usize = 32;
+
+/// Size of an AES block, and of a CBC initialization vector, in bytes.
+pub const AES_BLOCK_SIZE: usize = 16;
+
+/// Size of an AES-256 key, in bytes.
+pub const AES256_KEY_SIZE: usize = 32;
+
+/// Size of a device seed, in bytes.
+pub const SEED_SIZE: usize = 32;
+
+/// A per-device seed, see [`Platform::device_seed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Seed {
+    /// The seed from which the static page-authentication key of each
+    /// application is derived: `SHA256(seed ‖ app hash)`.
+    AppHmac,
+}
+
+/// The device has no seed to give: see [`Platform::device_seed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedUnavailable;
+
+/// The exchange with the host failed: see [`Platform::exchange`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransportError;
+
+/// What the VM core needs from the device it runs on.
+///
+/// The methods take `&mut self` because hardware engines and transports
+/// are stateful.
+///
+/// # For implementers
+///
+/// * The cryptographic primitives must be constant-time in their secret
+///   inputs, and are the last line of defence against a fault that lands
+///   inside them: the core checks around them, not within. A real device
+///   runs them on dedicated hardware or with redundant computation.
+/// * Nothing in this trait may panic. A panic on a device is a reset the
+///   attacker chose the moment of.
+pub trait Platform {
+    /// SHA-256 of the concatenation of `parts`.
+    fn sha256(&mut self, parts: &[&[u8]]) -> [u8; SHA256_SIZE];
+
+    /// HMAC-SHA256, under `key`, of the concatenation of `parts`.
+    fn hmac_sha256(&mut self, key: &[u8], parts: &[&[u8]]) -> [u8; SHA256_SIZE];
+
+    /// Encrypts one page in place with AES-256-CBC, without padding.
+    ///
+    /// The core derives `iv` from the address and the counter of the page,
+    /// so that it is unique per page and per version.
+    fn aes256_cbc_encrypt(
+        &mut self,
+        key: &[u8; AES256_KEY_SIZE],
+        iv: &[u8; AES_BLOCK_SIZE],
+        page: &mut [u8; PAGE_SIZE],
+    );
+
+    /// Decrypts one page in place with AES-256-CBC, without padding.
+    fn aes256_cbc_decrypt(
+        &mut self,
+        key: &[u8; AES256_KEY_SIZE],
+        iv: &[u8; AES_BLOCK_SIZE],
+        page: &mut [u8; PAGE_SIZE],
+    );
+
+    /// Fills `buf` with cryptographically secure random bytes.
+    ///
+    /// The dynamic keys of an application are drawn here at each launch.
+    /// A device whose generator fails must not return: predictable keys
+    /// are worse than no run.
+    fn random(&mut self, buf: &mut [u8]);
+
+    /// Returns a per-device seed, generated once at first boot and kept in
+    /// protected storage.
+    ///
+    /// The core derives per-application secrets from it and does not keep
+    /// it. On a real device the seed lives in memory that is wiped when a
+    /// glitch is detected.
+    fn device_seed(&mut self, seed: Seed) -> Result<[u8; SEED_SIZE], SeedUnavailable>;
+
+    /// Verifies the signature of the serialized manifest.
+    ///
+    /// This is the root of trust of everything the manifest carries: the
+    /// entry point, the sections and the initial root of the anti-replay
+    /// tree. The answer is a [`GsBool`], so that it is never a single bit
+    /// between the verification and the decision the core takes on it.
+    /// Compute it in the hardened domain (`glitchshield::ct::eq` on the
+    /// final comparison), not from a `bool`.
+    fn manifest_verify(&mut self, manifest: &[u8], signature: &[u8]) -> GsBool;
+
+    /// One synchronous exchange with the untrusted host: sends `request`,
+    /// writes the reply at the start of `response` and returns its length.
+    ///
+    /// A reply longer than `response` is a transport error, not a
+    /// truncation. The core checks the returned length again, and treats
+    /// every byte of the reply as hostile until it is authenticated.
+    fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError>;
+}

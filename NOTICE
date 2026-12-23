@@ -17,9 +17,16 @@ The design of the virtual machine, the streaming protocol and the
 hardening choices come from the original works. The port follows upstream
 commit dad78ec29935a641ffa34b2b54aa6bfd4bd82f84.
 
-No upstream code has been ported yet: version 0.0.0 is the project
-scaffold. As parts are ported, this file will list what was derived from
-which upstream file and what was changed.
+What was derived from which upstream file, and what was changed:
+
+- src/platform.rs, from vm/src/platform.h. The C functions became one
+  trait. The block cipher works on one page instead of a length. The
+  manifest verification returns a hardened boolean instead of a bool.
+- src/proof.rs, from struct entry_s and struct proof_s of vm/src/merkle.h.
+  They are serialized explicitly, little-endian, instead of being packed
+  structs.
+- src/testutil.rs (tests only): the two fixed test keys of
+  vm/platforms/std/platform_keystore.c.
 
 The GlitchShield library that ph-vanadium contains is ported separately,
 as the glitchshield crate, which this port will use:

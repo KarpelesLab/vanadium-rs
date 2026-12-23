@@ -13,9 +13,13 @@ categories = ["no-std", "no-std::no-alloc", "embedded", "emulators", "cryptograp
 include = ["/src/**", "/README.md", "/LICENSE", "/NOTICE", "/Cargo.toml"]
 
 [dependencies]
-# None yet. `glitchshield` (the fault-injection countermeasures of the
-# security perimeter) comes in with the first hardened module: declared
-# before it is used, it is an unused-dependency warning on every build.
+# The fault-injection countermeasures of the security perimeter.
+glitchshield = "0.2"
+
+[dev-dependencies]
+# SHA-256, HMAC and AES-CBC for the software platform of the unit tests
+# (src/testutil.rs). Never a dependency of the library itself.
+purecrypto = { version = "0.10", default-features = false, features = ["hash", "cipher"] }
 
 [lints.rust]
 # The VM core is meant to stay free of `unsafe`: see ROADMAP.md, "Rules of

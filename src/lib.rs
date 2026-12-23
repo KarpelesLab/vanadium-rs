@@ -4,3 +4,18 @@
 
 #![doc = include_str!("../README.md")]
 #![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod cpu;
+pub mod merkle;
+pub mod platform;
+pub mod proof;
+pub mod wire;
+
+#[cfg(test)]
+pub(crate) mod testutil;
+
+/// Size of a page of guest memory, in bytes.
+pub const PAGE_SIZE: usize = 256;
