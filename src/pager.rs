@@ -189,9 +189,9 @@
 //!
 //! # Memory
 //!
-//! A `Pager` with 4 slots in each cache is 4888 bytes, on a device as on
+//! A `Pager` with 4 slots in each cache is 4896 bytes, on a device as on
 //! a workstation: 12 slots of 272 bytes, the response buffer of 1349
-//! bytes, and 275 bytes of keys, sections, tree and state. The response
+//! bytes, and 283 bytes of keys, sections, tree and state. The response
 //! buffer is a field: no exchange puts a reply on the stack, except
 //! [`receive`](Pager::receive), whose reply of 1349 bytes is there for the
 //! time of the call. The requests of more than a few bytes are built on

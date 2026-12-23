@@ -572,15 +572,15 @@ fn fail(_: Vec<u8>) -> Reply {
 /// A protected word is aligned on 8 bytes on every target, so the size is
 /// the same on a device.
 #[test]
-fn a_pager_with_four_slots_a_cache_is_4888_bytes() {
-    assert_eq!(size_of::<Pager>(), 4888);
-    assert_eq!(size_of::<Pager<4, 4, 4>>(), 4888);
-    assert_eq!(size_of::<Pager<1, 1, 1>>(), 4888 - 9 * 272);
+fn a_pager_with_four_slots_a_cache_is_4896_bytes() {
+    assert_eq!(size_of::<Pager>(), 4896);
+    assert_eq!(size_of::<Pager<4, 4, 4>>(), 4896);
+    assert_eq!(size_of::<Pager<1, 1, 1>>(), 4896 - 9 * 272);
     assert_eq!(size_of::<super::cache::Slot>(), 272);
     assert_eq!(size_of::<super::cache::Caches<4, 4, 4>>(), 12 * 272);
     assert_eq!(size_of::<super::keys::Keys>(), 96);
     assert_eq!(size_of::<super::sections::Sections>(), 48);
-    assert_eq!(size_of::<Option<crate::merkle::MerkleTree>>(), 96);
+    assert_eq!(size_of::<Option<crate::merkle::MerkleTree>>(), 104);
     assert_eq!(crate::wire::MAX_RESPONSE_SIZE, 1349);
     // The buffers that an exchange puts on the stack.
     assert_eq!(crate::wire::COMMIT_REQUEST_SIZE, 298);
