@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# A newer push to the same branch (or PR) supersedes this run: cancel the
+# older one instead of queueing every intermediate commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test & lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
+
+      - name: Format
+        if: runner.os == 'Linux' # formatting is platform-independent
+        run: cargo fmt --all --check
+
+      - name: Clippy (all features, warnings denied)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Test (all features)
+        run: cargo test --all-features
+
+      # The crate is published from an `include` list and its documentation
+      # is `include_str!("../README.md")`: check that what is in the archive
+      # builds on its own.
+      - name: Check all targets from the published crate archive
+        if: runner.os == 'Linux'
+        run: |
+          tmp=$(mktemp -d)
+          cargo package --no-verify --target-dir "$tmp"
+          mkdir "$tmp/crate"
+          tar -xzf "$tmp"/package/*.crate --strip-components=1 -C "$tmp/crate"
+          # A fresh build directory, so cached checkout artifacts cannot mask
+          # a file missing from the unpacked archive.
+          cargo check --all-features --all-targets --target-dir "$tmp/checked" \
+            --manifest-path "$tmp/crate/Cargo.toml"
+
+  no_std:
+    name: no_std builds (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The VM is meant for microcontrollers and secure elements: these
+        # bare-metal targets catch an accidental `std` or `alloc` dependency
+        # and 64-bit-only arithmetic (`usize` is 32 bits wide on all four).
+        target:
+          - thumbv6m-none-eabi # Cortex-M0: no atomic CAS
+          - thumbv7em-none-eabi
+          - riscv32imc-unknown-none-elf # no atomics at all
+          - wasm32-unknown-unknown # no inline asm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build (debug)
+        run: cargo build --target ${{ matrix.target }} --no-default-features
+
+      # Optimized builds are the protected configuration, and the only one
+      # that fits the target devices.
+      - name: Build (release)
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features
+
+  msrv:
+    name: MSRV (Rust 1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Keep this pin in sync with `rust-version` in Cargo.toml. Compiling on
+      # the declared minimum guards against accidentally using a std/library
+      # or language feature newer than 1.95 (behavior itself is covered by
+      # the stable `test` jobs, so this is compile-only).
+      - name: Install Rust 1.95 (declared MSRV)
+        uses: dtolnay/rust-toolchain@1.95
+        with:
+          targets: thumbv6m-none-eabi,riscv32imc-unknown-none-elf
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+
+      - name: cargo check --all-features --all-targets
+        run: cargo check --all-features --all-targets
+
+      - name: cargo build (embedded targets)
+        run: |
+          cargo build --release --target thumbv6m-none-eabi --no-default-features
+          cargo build --release --target riscv32imc-unknown-none-elf --no-default-features
+
+  docs:
+    name: Docs build (warnings denied)
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings -D rustdoc::broken-intra-doc-links
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo doc --no-deps --all-features
+        run: cargo doc --no-deps --all-features
