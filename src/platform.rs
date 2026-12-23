@@ -40,9 +40,25 @@ pub enum Seed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedUnavailable;
 
+impl core::fmt::Display for SeedUnavailable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the device has no seed to give")
+    }
+}
+
+impl core::error::Error for SeedUnavailable {}
+
 /// The exchange with the host failed: see [`Platform::exchange`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransportError;
+
+impl core::fmt::Display for TransportError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the exchange with the host failed")
+    }
+}
+
+impl core::error::Error for TransportError {}
 
 /// What the VM core needs from the device it runs on.
 ///

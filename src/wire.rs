@@ -183,6 +183,19 @@ pub enum WireError {
     Buffer,
 }
 
+impl core::fmt::Display for WireError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Length => "the message does not have the length of its layout",
+            Self::Command => "the request does not start with a command of the protocol",
+            Self::Proof => "the proof is not well formed",
+            Self::Buffer => "the buffer does not have the size that the message needs",
+        })
+    }
+}
+
+impl core::error::Error for WireError {}
+
 /// Reads a message field by field. Asking for more bytes than are left is
 /// [`WireError::Length`].
 struct Reader<'a> {

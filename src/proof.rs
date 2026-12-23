@@ -82,6 +82,14 @@ pub struct ProofNode<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidProof;
 
+impl core::fmt::Display for InvalidProof {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the proof is not well formed")
+    }
+}
+
+impl core::error::Error for InvalidProof {}
+
 /// A Merkle proof sent by the host: at most [`MAX_PROOF_NODES`] nodes,
 /// from the leaf up to the root.
 ///
