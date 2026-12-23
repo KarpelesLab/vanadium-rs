@@ -77,10 +77,13 @@ pub fn reverse<M: Machine + ?Sized>(machine: &mut M, cpu: &mut Cpu) -> Result<()
             };
             machine.read_guest(low, first)?;
             machine.read_guest(high, last)?;
-            first.reverse();
-            last.reverse();
-            machine.write_guest(low, last)?;
-            machine.write_guest(high, first)?;
+            // Each byte of one end for the byte of the other end that is
+            // as far from the middle.
+            for (near, far) in first.iter_mut().zip(last.iter_mut().rev()) {
+                core::mem::swap(near, far);
+            }
+            machine.write_guest(low, first)?;
+            machine.write_guest(high, last)?;
         } else {
             // Not reached either.
             return Err(Trap::Syscall);

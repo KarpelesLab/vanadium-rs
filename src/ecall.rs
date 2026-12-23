@@ -290,10 +290,14 @@ pub fn dispatch<M: Machine + ?Sized>(
 /// Nothing is decided here: what the scan answers is checked by
 /// [`authorize`] before it is used.
 fn scan<M: ?Sized>(table: &[Syscall<M>], number: u32) -> usize {
-    table
-        .iter()
-        .position(|call| call.number == number)
-        .unwrap_or(table.len())
+    let mut index = 0usize;
+    for call in table {
+        if call.number == number {
+            break;
+        }
+        index = index.wrapping_add(1);
+    }
+    index
 }
 
 /// Is `candidate` an entry of `table`, and is it the entry of `number`?
