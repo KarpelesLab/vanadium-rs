@@ -13,7 +13,8 @@
 #
 # The checkout has to be at the commit of tools/upstream-commit. Nothing
 # is written in it: everything is compiled in a temporary directory.
-# Needs a C compiler ($CC, or cc), rustfmt and cargo. The guests of sdk/
+# Needs a C compiler ($CC, or cc), rustfmt and cargo. The flat machine is
+# compared if the compiler builds 32-bit programs (-m32). The guests of sdk/
 # are compared too if there is a RISC-V GCC with newlib ($RISCV_PREFIX,
 # default riscv64-unknown-elf-) and the Rust target
 # riscv32imc-unknown-none-elf; without them that part is skipped.
@@ -47,6 +48,16 @@ tools/cpu-oracle/build.sh "$upstream" "$build/cpu"
 "$build/cpu/cpu-oracle" vectors > testdata/cpu/vectors.txt
 
 generated="src/wire/vectors.rs src/merkle/vectors.rs src/pager/vectors.rs host/testdata testdata/cpu/vectors.txt"
+
+# The driver of the flat machine is a 32-bit program: upstream's system
+# calls store their results through the C types of the host.
+flat=no
+printf 'int main(void) { return 0; }\n' > "$build/m32.c"
+if ${CC:-cc} -m32 -o "$build/m32" "$build/m32.c" 2>/dev/null; then
+    flat=yes
+    tools/flat-vectors/generate.sh "$upstream" "$build/flat"
+    generated="$generated src/flat/tests/vectors.rs"
+fi
 # shellcheck disable=SC2086 # a list of paths
 if ! git diff --stat --exit-code -- $generated; then
     echo "the files above are not what upstream's code gives" >&2
@@ -59,6 +70,13 @@ VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test upstream
 echo "== the interpreter against upstream's"
 CPU_ORACLE="$build/cpu/cpu-oracle" CPU_ORACLE_COUNT="${CPU_ORACLE_COUNT:-1000000}" \
     cargo test --release --test cpu_oracle -- --ignored
+
+echo "== the flat machine against upstream's hardened harness"
+if [ "$flat" = yes ]; then
+    FLAT_VECTORS="$build/flat" cargo test --release --lib random_guests_on_upstream -- --ignored
+else
+    echo "skipped: ${CC:-cc} does not build 32-bit programs (-m32)"
+fi
 
 echo "== the guests of sdk/ on upstream's machines"
 riscv_gcc="${RISCV_PREFIX:-riscv64-unknown-elf-}gcc"

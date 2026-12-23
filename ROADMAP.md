@@ -5,13 +5,13 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0, 1, 3 and 4 are done; 2, 5, 6, 7 and 8 are in progress.**
+Status: **milestones 0 to 4 are done; 5, 6, 7 and 8 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
 | 0 | [Scaffold](#0-scaffold) | done |
 | 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | done |
-| 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | in progress |
+| 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | done |
 | 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
 | 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
 | 5 | [Streaming VM](#5-streaming-vm) | in progress |
@@ -197,24 +197,45 @@ on sections of host memory instead of streamed pages. This is where the
 `glitchshield` dependency comes in, and where the translation table above
 meets real code.
 
-- [ ] Section mapper: the bounds check is the security decision, computed
+Done: `halt`, `ecall`, `flat`.
+
+- [x] Section mapper: the bounds check is the security decision, computed
       in the hardened domain, overflow-safe; check and access in the same
       block; on refusal, no access.
-- [ ] Syscall dispatch: a plain table scan finds the slot, a hardened
+- [x] Syscall dispatch: a plain table scan finds the slot, a hardened
       comparison authorizes it, and the handler is only reachable with
-      what the authorization produced. An unknown number is a trap.
-- [ ] Halt state: latched, with distant encodings for the causes, and no
-      transition back to running.
-- [ ] Run loop: one cheap test of the halt state per instruction, one
+      what the authorization produced. An unknown number is a trap. The
+      table is a slice of the embedder's, who can add calls of its own;
+      the calls reach the machine through a trait, `ecall::Machine`.
+- [x] Halt state: latched, with distant encodings for the causes, and no
+      transition back to running. A refusal stops the guest in the
+      branch that refuses, not through a return value.
+- [x] Run loop: one cheap test of the halt state per instruction, one
       hardened verdict per run. Fuel limit.
-- [ ] The two demonstration syscalls (30, 31) and send / receive over a
+- [x] The two demonstration syscalls (30, 31) and send / receive over a
       host buffer, as in the harness.
 
-Done when the 11 baseline scenarios of `test_vanadium.c` give upstream's
-results, using upstream's hand-assembled programs (`test_programs.h`):
-arithmetic and exit 142, reverse, receive, out-of-bounds store and load,
-write to code, unregistered syscall, syscall buffer past the data section,
-illegal instruction, `ebreak`, fuel exhaustion.
+Verified:
+
+- the 11 scenarios of `test_vanadium.c` give upstream's results, with
+  upstream's hand-assembled programs (`test_programs.h`): arithmetic and
+  exit 142, reverse, receive, out-of-bounds store and load, write to
+  code, unregistered syscall, syscall buffer past the data section,
+  illegal instruction, `ebreak`, fuel exhaustion;
+- 247 programs, in two layouts of the sections, leave what upstream's
+  hardened C harness leaves: result, cause, output, program counter,
+  registers and memory. `tools/flat-vectors/` runs upstream's code; nine
+  of the programs are the differences listed under "Decisions taken",
+  each pinned by a test;
+- 60 000 random guests in each run of the tests agree with a plain model
+  of the machine, byte for byte, and leave the memory around the
+  sections alone; two million random guests were compared once with
+  upstream's harness;
+- no panic path is linked in a bare-metal build of a machine that runs an
+  opaque program.
+
+Not measured yet: what the hardening is worth under faults. That is
+milestone 8.
 
 ## 3. Platform trait and wire format
 
@@ -476,7 +497,17 @@ published, and both are gated.
    unchanged pages. A dirty bit would save them, but the traffic would no
    longer be upstream's, and the bit is one more piece of state whose
    loss silently rolls a page back. Kept as it is.
-8. **Where the paged memory does not do what upstream's does**, each
+8. **Where the flat machine does not do what upstream's harness does**:
+   - a system call writes its result to the whole of `a0`, and changes
+     no other register; upstream stores it through a C union, which
+     writes one byte for a boolean;
+   - `c.ebreak` is a breakpoint, as `ebreak`; upstream's harness reports
+     it as an illegal instruction;
+   - a 16-bit instruction in the last two bytes of a section is fetched;
+   - `reverse` copies the buffer through the machine, in bounded rounds:
+     a buffer over two writeable sections that touch is reversed;
+   - the `debug` and `keccak256` calls are not served yet, and trap.
+9. **Where the paged memory does not do what upstream's does**, each
    with the same requests on the wire for a guest and a host that are
    upstream's:
    - the manifest must say version 1; upstream does not read the field;
@@ -490,7 +521,7 @@ published, and both are gated.
      upstream always reads the two bytes that follow;
    - an index that the authorization refuses is an error; a commit that
      the host did not acknowledge stops the pager.
-9. **Crate layout: a workspace.** The published crate is the device
+10. **Crate layout: a workspace.** The published crate is the device
    side, `no_std`, with `glitchshield` as its only dependency. The
    reference platform, the packager and the page server are in `host/`,
    with `std` and `purecrypto`. The unit tests of the core have their own

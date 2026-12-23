@@ -17,8 +17,8 @@ use glitchshield::Sealed;
 
 use super::*;
 use crate::cpu::reg::{A0, A1, A2, SP, T0, T1};
-use crate::halt::tests::panic_on_glitch;
 use crate::halt::{Outcome, STEP_EXIT};
+use crate::testutil::panic_on_glitch;
 
 mod model;
 mod programs;

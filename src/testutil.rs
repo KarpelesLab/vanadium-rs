@@ -9,8 +9,9 @@
 //! here can be compared with what upstream's simulator computes.
 
 use std::boxed::Box;
+use std::sync::Once;
 
-use glitchshield::{GsBool, ct};
+use glitchshield::{GsBool, ct, set_glitch_handler};
 use purecrypto::cipher::{Aes256, Cbc};
 use purecrypto::hash::{Digest, Hmac, Sha256};
 
@@ -19,6 +20,19 @@ use crate::platform::{
     AES_BLOCK_SIZE, AES256_KEY_SIZE, Platform, SEED_SIZE, SHA256_SIZE, Seed, SeedUnavailable,
     TransportError,
 };
+
+/// Makes a detection of the `glitchshield` crate a panic, for every test
+/// of the crate: a detection that a test does not expect must fail it,
+/// and one that it expects must be visible to `should_panic`.
+///
+/// It is one handler, registered once for the whole test program. The
+/// tests run in threads, and a detection in one of them while another one
+/// replaces the handler by a different one may find half of each: it
+/// then calls neither, and does not return.
+pub fn panic_on_glitch() {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| set_glitch_handler(|reason| panic!("glitch: {reason:?}")));
+}
 
 /// Stand-in for the device's seed of [`Seed::AppHmac`].
 pub const TEST_APP_HMAC_SEED: [u8; SEED_SIZE] = [0x62; SEED_SIZE];

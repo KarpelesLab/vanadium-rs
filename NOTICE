@@ -48,6 +48,41 @@ What was derived from which upstream file, and what was changed:
   (BSD-3-Clause, The Regents of the University of California; license
   alongside) by tools/riscv-tests/, the second is the output of
   upstream's cpu.c, run by tools/cpu-oracle/.
+- src/halt.rs, from the halt state of vm/tests/hardening/mapper_protected.c
+  (vh_halt, the end of vh_run, vh_halt_cause, vh_exit_code) and the
+  VH_CAUSE_* and VH_RUN_* values of vm/tests/hardening/vanadium_vm.h. The
+  static state became a value owned by the machine. The two copies of the
+  cause and of the exit code became protected values of the glitchshield
+  crate, read back after each store. The pending cause was not ported: a
+  refusal latches the halt where it is decided. The result of a run is a
+  verdict that records a clean exit in a flow signature.
+- src/ecall.rs, from vm/src/ecall_dispatcher.c, vm/src/ecall.h and
+  mini-c-sdk/api/ecall-nr.h and ecall-params.h. The five functions through
+  which the system calls reach the machine became a trait, with a sixth to
+  stop the guest. The table is a slice that the embedder passes. The
+  protected call became a step in a flow signature that releases the index
+  of the handler. A result is the whole of a0. The debug and keccak256
+  calls are not ported yet.
+- src/ecall/demo.rs, from vm/src/ecall_demo.c. The reverse call copies the
+  buffer through the machine in bounded rounds instead of reversing it
+  through a host pointer.
+- src/flat.rs, from vm/tests/hardening/mapper_protected.c and
+  vm/tests/hardening/vanadium_vm.h. The static arrays became slices that
+  the embedder lends, at addresses it chooses. The bounds check is a
+  hardened comparison of the glitchshield crate followed by a checked
+  slice. A 16-bit instruction in the last two bytes of a section is
+  fetched. The loading of a program image was not ported.
+- src/flat/tests/programs.rs (tests only), from
+  vm/tests/hardening/test_programs.h: the same programs, as constants.
+- src/flat/tests.rs (tests only): the scenarios of
+  vm/tests/hardening/test_vanadium.c, and its secret canary.
+- src/flat/tests/model.rs (tests only), from
+  vm/tests/hardening/mapper_plain.c and ecall_dispatcher_plain.c:
+  rewritten over one vector, with the differences that src/flat.rs
+  documents.
+- src/flat/tests/vectors.rs (tests only): output of upstream's
+  mapper_protected.c, ecall_dispatcher.c and cpu.c, run by
+  tools/flat-vectors/, which includes and links them and copies none.
 - src/merkle.rs, from vm/src/merkle.c and vm/src/merkle.h. The static
   context became a value owned by the caller. The shadow copies and the
   gs_u32 became protected values of the glitchshield crate, read back

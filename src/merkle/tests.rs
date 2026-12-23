@@ -9,13 +9,13 @@ use std::format;
 use std::string::String;
 use std::vec::Vec;
 
-use glitchshield::{Sealed, set_glitch_handler};
+use glitchshield::Sealed;
 
 use super::reference::ReferenceTree;
 use super::vectors::{Op, RawEntry, SECTIONS, Step, initial_entry};
 use super::*;
 use crate::proof::PROOF_NODE_SIZE;
-use crate::testutil::{TestPlatform, sha256};
+use crate::testutil::{TestPlatform, panic_on_glitch, sha256};
 
 /// What an accepted verification leaves in a new flow signature.
 const VERIFIED: u32 = FlowSig::expect(&[STEP_VERIFY]);
@@ -26,12 +26,6 @@ const UPDATED: u32 = FlowSig::expect(&[STEP_VERIFY, STEP_UPDATE]);
 
 /// The last entry that the manifest of an empty tree carries.
 const NO_ENTRY: Entry = Entry::new(0, 0);
-
-/// A detection that a test does not expect must fail it, and one that it
-/// expects must be visible to `should_panic`.
-fn panic_on_glitch() {
-    set_glitch_handler(|reason| panic!("glitch: {reason:?}"));
-}
 
 /// SplitMix64: the same sequence at every run, so that a failure repeats.
 struct Rng(u64);

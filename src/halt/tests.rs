@@ -5,11 +5,10 @@
 //! Tests of the halt state: what each transition leaves, what the verdict
 //! says of it, and what it reports.
 
-use std::sync::Once;
-
-use glitchshield::{Sealed, set_glitch_handler};
+use glitchshield::Sealed;
 
 use super::*;
+use crate::testutil::panic_on_glitch;
 
 /// What a verdict of "exited" leaves in a new flow signature.
 const EXITED: u32 = FlowSig::expect(&[STEP_EXIT]);
@@ -28,19 +27,6 @@ const TRAPS: [Trap; 8] = [
     Trap::Buffer,
     Trap::Exit,
 ];
-
-/// Makes a detection a panic, for the tests of this module and of the
-/// modules that use it: a detection that a test does not expect must fail
-/// it, and one that it expects must be visible to `should_panic`.
-///
-/// It is one handler, registered once for the whole test program. The
-/// tests run in threads, and a detection in one of them while another one
-/// replaces the handler by a different one may find half of each: it
-/// then calls neither, and does not return.
-pub(crate) fn panic_on_glitch() {
-    static REGISTERED: Once = Once::new();
-    REGISTERED.call_once(|| set_glitch_handler(|reason| panic!("glitch: {reason:?}")));
-}
 
 /// A run that has started.
 fn running() -> Halt {

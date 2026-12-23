@@ -10,7 +10,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::cpu::reg::{A0, A1, A2, T0};
-use crate::halt::tests::panic_on_glitch;
+use crate::testutil::panic_on_glitch;
 
 /// Where the memory of the test machine is.
 const BASE: u32 = 0x2000_0000;

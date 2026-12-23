@@ -20,7 +20,7 @@ use crate::PAGE_SIZE;
 use crate::cpu::{Width, instruction_size};
 use crate::platform::TransportError;
 use crate::proof::Entry;
-use crate::testutil::{TestPlatform, sign_manifest};
+use crate::testutil::{TestPlatform, panic_on_glitch, sign_manifest};
 use crate::wire::{Request, Section, SectionId};
 
 mod arbitrary;
@@ -32,12 +32,6 @@ mod start;
 mod upstream;
 
 use host::{Host, Layout, Reply, Tamper};
-
-/// A detected fault is a failed test: nothing that a host or a guest does
-/// may look like one.
-fn panic_on_glitch() {
-    glitchshield::set_glitch_handler(|reason| panic!("glitch: {reason:?}"));
-}
 
 /// SplitMix64: small, seeded, and good enough to pick addresses.
 struct Rng(u64);
