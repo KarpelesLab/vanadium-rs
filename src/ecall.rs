@@ -26,13 +26,24 @@
 //! | Number | Call | Arguments | Result in `a0` |
 //! |---|---|---|---|
 //! | [2](number::EXIT) | [`exit`] | `a0`: code | none: the guest does not resume |
-//! | [20](number::SEND) | [`send`] | `a0`: address, `a1`: size | 1 in the low byte |
+//! | [20](number::SEND) | [`send`] | `a0`: address, `a1`: size | 1 |
 //! | [21](number::RECV) | [`recv`] | `a0`: address, `a1`: size | number of bytes received |
 //! | [30](number::HOST_ADD) | [`host_add`] | `a0`: a number | the number plus 100 |
 //! | [31](number::REVERSE) | [`reverse`] | `a0`: address, `a1`: size | unchanged |
 //!
 //! The numbers 1 (debug) and 10 to 12 (keccak256) are upstream's too, and
 //! are not served yet: [`number`] has them, the table has not.
+//!
+//! # Results
+//!
+//! A result is the whole of `a0`: 0 or 1 for a call that answers yes or
+//! no, the number of bytes for a call that answers a size. A call changes
+//! no other register.
+//!
+//! Upstream stores a result through a union whose members have the width
+//! of the C types of the host (`bool`, `size_t`, a pointer), so how many
+//! bytes a result overwrites there follows the host. Here it is 32 bits,
+//! whatever the host: a guest reads the same `a0` on every device.
 //!
 //! # Hardening
 //!
@@ -365,13 +376,11 @@ pub fn exit<M: Machine + ?Sized>(machine: &mut M, cpu: &mut Cpu) -> Result<(), T
 /// The send call: sends the `a1` bytes at `a0` to the host
 /// ([`Machine::send`]).
 ///
-/// The result is upstream's, a C `bool`: the low byte of `a0` is set to 1
-/// on success and to 0 on failure, and the three other bytes of `a0` keep
-/// what they held, which is the address of the buffer. A failure also
-/// stops the guest.
+/// The result is in the whole of `a0`: 1 if the bytes were sent, 0 if
+/// not. A guest only ever reads the 1: a failure also stops it.
 pub fn send<M: Machine + ?Sized>(machine: &mut M, cpu: &mut Cpu) -> Result<(), Trap> {
     let result = machine.send(cpu.regs[reg::A0], cpu.regs[reg::A1]);
-    cpu.regs[reg::A0] = (cpu.regs[reg::A0] & !0xff) | u32::from(result.is_ok());
+    cpu.regs[reg::A0] = u32::from(result.is_ok());
     result
 }
 

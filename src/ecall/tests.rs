@@ -206,20 +206,22 @@ fn host_add_adds_100() {
 }
 
 #[test]
-fn send_sets_the_low_byte_of_a0() {
+fn send_answers_in_the_whole_of_a0() {
     let (result, machine, cpu) = ask(number::SEND, BASE + 16, 4);
     assert_eq!(result, Ok(()));
     assert_eq!(machine.asked, [Asked::Send(BASE + 16, 4)]);
     assert_eq!(machine.sent, machine.memory[16..20]);
-    // Upstream's result is a C bool: one byte of the register.
-    assert_eq!(cpu.regs[A0], ((BASE + 16) & !0xff) | 1);
-    assert_eq!(cpu.regs[A1], 4);
+    // Nothing of the address is left in the result, and no other
+    // register changed.
+    let mut expected = asking(number::SEND, 1, 4);
+    expected.regs[A0] = 1;
+    assert_eq!(cpu, expected);
 
-    // A failure is a zero in the same byte, and stops the guest.
+    // A failure is a zero, and stops the guest.
     let (result, machine, cpu) = ask(number::SEND, BASE + 250, 16);
     assert_eq!(result, Err(Trap::Buffer));
     assert_eq!(machine.sent, []);
-    assert_eq!(cpu.regs[A0], (BASE + 250) & !0xff);
+    assert_eq!(cpu, asking(number::SEND, 0, 16));
 }
 
 #[test]
@@ -230,7 +232,8 @@ fn recv_returns_the_count() {
 
     let mut cpu = asking(number::RECV, BASE + 8, 4);
     assert_eq!(dispatch(&table, &mut machine, &mut cpu), Ok(()));
-    assert_eq!(cpu.regs[A0], 4);
+    // The count is the whole of `a0`, and no other register changed.
+    assert_eq!(cpu, asking(number::RECV, 4, 4));
     assert_eq!(machine.memory[8..12], [1, 2, 3, 4]);
 
     // Fewer bytes than asked for.
