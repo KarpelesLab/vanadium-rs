@@ -20,6 +20,8 @@ use crate::cpu::reg::{A0, A1, A2, SP, T0, T1};
 use crate::halt::{Outcome, STEP_EXIT};
 
 mod programs;
+mod upstream;
+mod vectors;
 
 /// Size of each secret of the host in an [`Arena`]: upstream's
 /// `VH_SECRET_SIZE`.
