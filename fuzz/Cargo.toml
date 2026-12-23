@@ -79,3 +79,10 @@ path = "fuzz_targets/packager.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "page_server"
+path = "fuzz_targets/page_server.rs"
+test = false
+doc = false
+bench = false

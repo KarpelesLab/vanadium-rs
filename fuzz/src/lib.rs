@@ -26,6 +26,7 @@ pub mod tamper;
 
 pub mod merkle;
 pub mod packager;
+pub mod page_server;
 pub mod pager_host;
 pub mod pager_layout;
 pub mod pager_start;
@@ -35,9 +36,10 @@ pub mod wire;
 pub type Target = (&'static str, fn(&[u8]));
 
 /// The targets of the library.
-pub const TARGETS: [Target; 6] = [
+pub const TARGETS: [Target; 7] = [
     ("merkle", merkle::run),
     ("packager", packager::run),
+    ("page_server", page_server::run),
     ("pager_host", pager_host::run),
     ("pager_layout", pager_layout::run),
     ("pager_start", pager_start::run),
