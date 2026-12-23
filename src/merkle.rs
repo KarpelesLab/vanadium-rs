@@ -163,8 +163,10 @@ use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
 use crate::platform::{Platform, SHA256_SIZE};
 use crate::proof::{Entry, Proof, Side};
 
+// Open to the crate: the tests of the modules that hold a tree build
+// their host on it.
 #[cfg(test)]
-mod reference;
+pub(crate) mod reference;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -423,6 +425,15 @@ impl MerkleTree {
         });
 
         GsBool::FALSE
+    }
+
+    /// Whether the state is exactly this one. For the tests of the modules
+    /// that hold a tree, which cannot read its fields.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, root: &Digest, size: u32, last_entry: Entry) -> bool {
+        self.root.eq_bytes(root) == GsBool::TRUE
+            && self.size.get() == size
+            && self.last_entry() == last_entry
     }
 
     /// Reports a corrupted state to the glitch handler.
