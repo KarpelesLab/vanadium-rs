@@ -24,6 +24,7 @@ use crate::testutil::{TestPlatform, sign_manifest};
 use crate::wire::{Request, Section, SectionId};
 
 mod host;
+mod refusals;
 mod session;
 mod start;
 
