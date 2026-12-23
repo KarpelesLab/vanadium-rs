@@ -10,7 +10,13 @@ repository = "https://github.com/KarpelesLab/vanadium-rs"
 publish = false
 
 [dependencies]
+# The device side: the platform trait, the wire format, the proofs.
 vanadium-rs = { path = ".." }
+# The manifest verification of the platform answers in the hardened domain.
+glitchshield = "0.2"
+# SHA-256, HMAC-SHA256, AES-256-CBC and the two random sources of the
+# software platform. `std` is for the random source of the operating system.
+purecrypto = { version = "0.10", default-features = false, features = ["std", "hash", "cipher", "rng"] }
 
 [lints.rust]
 unsafe_code = "forbid"

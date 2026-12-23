@@ -2,8 +2,10 @@
 // Rust port of ph-vanadium by ZKNox (see NOTICE).
 // SPDX-License-Identifier: Apache-2.0
 
-//! The host side of vanadium-rs, for tests and simulation. Not ported yet
-//! (roadmap, milestone 6).
+//! The host side of vanadium-rs, for tests and simulation: everything
+//! around the virtual machine that is not the virtual machine.
+//!
+//! **The keys are public.** See [`test_keys`].
 
-// Until the port: the dependency is declared, and used.
-use vanadium_rs as _;
+pub mod platform;
+pub mod test_keys;
