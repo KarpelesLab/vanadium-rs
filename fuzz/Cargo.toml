@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pager_layout"
+path = "fuzz_targets/pager_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wire"
 path = "fuzz_targets/wire.rs"
 test = false
@@ -55,6 +62,13 @@ bench = false
 [[bin]]
 name = "merkle"
 path = "fuzz_targets/merkle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packager"
+path = "fuzz_targets/packager.rs"
 test = false
 doc = false
 bench = false

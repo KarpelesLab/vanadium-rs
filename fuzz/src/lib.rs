@@ -19,21 +19,26 @@
 
 #![forbid(unsafe_code)]
 
+pub mod honest;
 pub mod input;
 pub mod memory;
 pub mod tamper;
 
 pub mod merkle;
+pub mod packager;
 pub mod pager_host;
+pub mod pager_layout;
 pub mod wire;
 
 /// A target of the library: its name and its `run`.
 pub type Target = (&'static str, fn(&[u8]));
 
 /// The targets of the library.
-pub const TARGETS: [Target; 3] = [
+pub const TARGETS: [Target; 5] = [
     ("merkle", merkle::run),
+    ("packager", packager::run),
     ("pager_host", pager_host::run),
+    ("pager_layout", pager_layout::run),
     ("wire", wire::run),
 ];
 
