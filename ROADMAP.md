@@ -5,7 +5,7 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0 and 3 are done; 1 and 4 are in progress.**
+Status: **milestones 0, 3 and 4 are done; 1 and 6 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
@@ -13,9 +13,9 @@ Status: **milestones 0 and 3 are done; 1 and 4 are in progress.**
 | 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | in progress |
 | 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | not started |
 | 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
-| 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | in progress |
+| 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
 | 5 | [Streaming VM](#5-streaming-vm) | not started |
-| 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | not started |
+| 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | in progress |
 | 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | not started |
 | 8 | [Fault-injection evidence](#8-fault-injection-evidence) | not started |
 | 9 | [Towards 0.1](#9-towards-01) | not started |
@@ -231,23 +231,31 @@ upstream's headers by `tools/wire-vectors/`.
 
 ## 4. Merkle anti-replay tree
 
-Port of `merkle.c`.
+Port of `merkle.c`. Done: `merkle`.
 
-- [ ] Trusted state: root, size, last entry, integrity-protected.
-- [ ] `verify_proof`, `insert`, `update`, returning `GsBool`.
-- [ ] Refusal of a proof longer than 32 nodes and of a tree size that
+- [x] Trusted state: root, size, last entry, integrity-protected.
+- [x] `verify_proof`, `insert`, `update`, returning `GsBool`. Each
+      records its answer in a `FlowSig` of the caller, who can then only
+      go on if the operation ran and accepted.
+- [x] Refusal of a proof longer than 32 nodes and of a tree size that
       would overflow.
 
-Done when:
+Verified:
 
 - a host-side reference tree (test code, with allocation) and the trusted
-  state agree on the root after random sequences of inserts and updates,
-  and every proof the reference produces is accepted;
+  state agree on the root, the size and the last entry after every one of
+  4 097 inserts and 3 681 updates, and every proof the reference produces
+  is accepted;
 - a proof for a stale counter, a proof with one flipped bit, a proof with
-  a node moved from left to right, and a proof of the wrong length are
-  each refused;
-- the roots match upstream's for the same sequence (vectors from the C
-  code).
+  a node moved from left to right, a proof of the wrong length and a
+  proof for another tree are each refused, and leave the state unchanged;
+- the answers, roots, sizes and last entries match upstream's for the
+  same sequences: `tools/merkle-vectors/` runs upstream's `merkle.c` with
+  proofs from upstream's host.
+
+One check has no counterpart at the same place upstream: the last entry
+is read back after it is stored, as upstream does for the root.
+Milestone 8 measures whether it pays.
 
 ## 5. Streaming VM
 
@@ -286,9 +294,9 @@ own beyond unit tests of the cache.
 
 ## 6. Reference platform and host simulator
 
-Port of `vm/platforms/std/` and `vm/tests/streaming/`. Behind a cargo
-feature or in a separate crate of the workspace, never in a default
-`no_std` build.
+Port of `vm/platforms/std/` and `vm/tests/streaming/`, in `host/`: a
+second crate of the workspace, `vanadium-rs-host`, which is not
+published.
 
 - [ ] Reference `Platform` for hosted targets. Upstream ships its own
       portable SHA-256, HMAC and AES, documented as not constant-time;
@@ -380,6 +388,16 @@ published, and both are gated.
 2. **The block cipher of the platform works on one page**, not on a
    length: the core encrypts nothing else, and a length that is not a
    multiple of the block size cannot be expressed.
+3. **The side byte of a proof node is read as upstream reads it**: `L`
+   is left, any other byte is right. It is the same proof either way;
+   refusing the other bytes would buy one spelling per proof and nothing
+   else.
+4. **Crate layout: a workspace.** The published crate is the device
+   side, `no_std`, with `glitchshield` as its only dependency. The
+   reference platform, the packager and the page server are in `host/`,
+   with `std` and `purecrypto`. The unit tests of the core have their own
+   small software platform (`src/testutil.rs`), because a crate cannot
+   use, in its unit tests, a crate that depends on it.
 
 ## Decisions to take
 
@@ -398,9 +416,9 @@ Open questions, each to be settled in the milestone named.
    LFSR) and commits every writeable page it evicts, dirty or not. Dirty
    tracking saves host round-trips and counter increments; it is also one
    more bit of state to protect. Measure before changing.
-4. **Crate layout (milestone 6).** One crate with features, or a
-   workspace: core, reference platform and simulator, guest SDK, tools?
-   The published crate must stay dependency-light either way.
+4. **Publishing the host crate.** `host/` is not published. Whoever writes
+   a real host needs a packager and a page server: publish it later,
+   under which name?
 5. **Library name (before milestone 1 is released).** The package is
    `vanadium-rs` because `vanadium` is taken on crates.io, so the library
    is `vanadium_rs`. Keep, or give the library a shorter name while

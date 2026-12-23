@@ -1,3 +1,8 @@
+# The device-side crate is the root package. `host` is the simulator and
+# test bench: it is not published.
+[workspace]
+members = ["host"]
+
 [package]
 name = "vanadium-rs"
 version = "0.0.0"
