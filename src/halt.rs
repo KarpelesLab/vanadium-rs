@@ -79,7 +79,7 @@ use glitchshield::{FlowSig, GsBool, SecState, SecU32, gs_enum, gs_if};
 use crate::cpu::Trap;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Identifier under which [`Halt::verdict`] records in the flow signature
 /// that the guest exited.

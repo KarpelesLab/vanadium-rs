@@ -8,10 +8,9 @@
 use std::vec;
 use std::vec::Vec;
 
-use glitchshield::set_glitch_handler;
-
 use super::*;
 use crate::cpu::reg::{A0, A1, A2, T0};
+use crate::halt::tests::panic_on_glitch;
 
 /// Where the memory of the test machine is.
 const BASE: u32 = 0x2000_0000;
@@ -42,7 +41,7 @@ struct Recorder {
 
 impl Recorder {
     fn new(size: usize) -> Self {
-        set_glitch_handler(|reason| panic!("glitch: {reason:?}"));
+        panic_on_glitch();
         Self {
             // Not zeroes: a byte that was not read is not a byte that is
             // right by chance.

@@ -13,10 +13,11 @@ use std::ops::Range;
 use std::vec;
 use std::vec::Vec;
 
-use glitchshield::{Sealed, set_glitch_handler};
+use glitchshield::Sealed;
 
 use super::*;
 use crate::cpu::reg::{A0, A1, A2, SP, T0, T1};
+use crate::halt::tests::panic_on_glitch;
 use crate::halt::{Outcome, STEP_EXIT};
 
 mod model;
@@ -37,12 +38,6 @@ const UNSENT: u8 = 0x5a;
 
 /// A word that only the path of a clean exit releases.
 const GRANTED: Sealed = FlowSig::seal(&[STEP_EXIT], 0x600d_600d);
-
-/// A detection that a test does not expect must fail it, and one that it
-/// expects must be visible to `should_panic`.
-fn panic_on_glitch() {
-    set_glitch_handler(|reason| panic!("glitch: {reason:?}"));
-}
 
 /// Where the sections of a guest are, and how long: an address and a
 /// number of bytes each.
