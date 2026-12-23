@@ -25,9 +25,9 @@ Milestones 1, 3 and 4 do not depend on each other. 2 needs 1; 5 needs 2,
 the flat-memory perimeter as soon as 2 is done, and extends to the
 streaming VM after 6.
 
-Versions are cut by release-plz from what lands on `master`; the roadmap
-does not assign one to each milestone. 0.1.0 is the first version that
-runs a signed application end to end (milestone 9).
+Versions are cut by release-plz from what lands on `master`, as 0.0.x;
+the roadmap does not assign one to each milestone. 0.1.0 is cut when
+milestone 9 is done.
 
 ## What upstream contains
 
@@ -215,10 +215,10 @@ Port of `platform.h`.
 - [ ] `Platform` trait: SHA-256 and HMAC-SHA256 over a list of segments,
       AES-256-CBC in place, random bytes, device seed, manifest signature
       verification, one synchronous exchange with the host.
-- [ ] Results of the two verifications (`manifest_verify`, and the MAC
-      comparison built on the HMAC) are `GsBool`, not `bool`: upstream
-      takes a `bool` from the platform and hardens the branch after it.
-- [ ] Key material is wiped on drop and on a detected glitch.
+- [ ] The manifest verification returns a `GsBool`, not a `bool`:
+      upstream takes a `bool` from the platform and hardens the branch
+      after it, which leaves the `bool` itself as a single point.
+- [ ] Key material is wiped on drop.
 - [ ] Manifest and every message of the protocol: types, parsing from and
       serialization to bytes, little-endian, with exact length checks.
 
@@ -339,9 +339,10 @@ compiled for a real target, run in a simulator, faulted at every step.
 - [ ] Fault models: instruction skip, instruction bit flip, register bit
       flip, two skips. Upstream's campaign instruments C statements; this
       one faults the compiled code.
-- [ ] Classification, as upstream: attack success (host memory read or
-      written, verdict turned into a clean exit, exit code changed, forged
-      or replayed page accepted), detected, no effect.
+- [ ] Classification: attack success, detected, no effect. A success is
+      one of upstream's (host memory read or written, verdict turned into
+      a clean exit, exit code changed) or, for the streaming VM, a forged
+      or a replayed page accepted.
 - [ ] Structural checks on the assembly: hardened decisions are not folded
       into one branch, no panic path is linked.
 - [ ] Baselines for single-fault successes and for cost (flash, stack,
@@ -375,8 +376,8 @@ Open questions, each to be settled in the milestone named.
    HMAC stand-in for interoperability with upstream's simulator, add
    ECDSA, or both behind a choice?
 2. **Free cache slot (milestone 5).** Upstream marks a free slot with page
-   address 0, so a page at address 0 cannot be cached. Keep, or use an
-   explicit marker?
+   address 0, so a page at address 0 is taken for a free slot. Keep, or
+   use an explicit marker?
 3. **Eviction (milestone 5).** Upstream evicts a random slot (fixed-seed
    LFSR) and commits every writeable page it evicts, dirty or not. Dirty
    tracking saves host round-trips and counter increments; it is also one
@@ -388,5 +389,12 @@ Open questions, each to be settled in the milestone named.
    `vanadium-rs` because `vanadium` is taken on crates.io, so the library
    is `vanadium_rs`. Keep, or give the library a shorter name while
    nobody depends on it?
-6. **Following upstream.** Upstream is young (eight commits). Pin
+6. **Keys and the glitch handler (milestone 5).** Upstream's documented
+   reaction to a detected glitch is to wipe the keys and reset, and its
+   keys are in a static. Rule 2 puts them in a value the embedder owns, and the
+   handler of `glitchshield` is a global function that receives a reason
+   code only. Either the keys stay behind the platform (the core asks for
+   a MAC and never holds the key), or the embedder is given a way to
+   register what to wipe.
+7. **Following upstream.** Upstream is young (eight commits). Pin
    `dad78ec` until milestone 6 passes, then review what changed.
