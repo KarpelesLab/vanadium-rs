@@ -1,0 +1,188 @@
+# vanadium-rs campaign cost baseline.
+# What each gated firmware image costs in each build configuration, on its
+# fault-free runs (worst input):
+#   <image> <configuration> <metric> = <value>
+# with the metrics text, ram, stack, insns:
+#   text    bytes of .text + .rodata
+#   ram     bytes of .data + .bss
+#   stack   stack high-water mark, bytes
+#   insns   executed instructions, reset to exit
+#   cycles  Cortex-M0 cycles, reset to exit (thumbv6m only)
+# The cost gate fails when a line is exceeded by more than 2 % (text, ram
+# and stack: by more than 2 % and more than 16 bytes) or is missing.
+# Refresh with: --cost --arch all --write-cost-baseline campaign/cost-baseline.txt
+# Measured with rustc 1.100.0 (0ef1bc386 2026-11-09) for riscv32imc-unknown-none-elf.
+
+verify_protected 1 text = 8453
+verify_protected 1 ram = 104
+verify_protected 1 stack = 992
+verify_protected 1 insns = 47019
+verify_protected 2 text = 7704
+verify_protected 2 ram = 104
+verify_protected 2 stack = 928
+verify_protected 2 insns = 41821
+verify_protected 3 text = 8492
+verify_protected 3 ram = 104
+verify_protected 3 stack = 928
+verify_protected 3 insns = 41658
+verify_protected s text = 7481
+verify_protected s ram = 104
+verify_protected s stack = 992
+verify_protected s insns = 47476
+verify_protected z text = 8031
+verify_protected z ram = 104
+verify_protected z stack = 1152
+verify_protected z insns = 51325
+verify_protected 3+lto text = 6338
+verify_protected 3+lto ram = 104
+verify_protected 3+lto stack = 1296
+verify_protected 3+lto insns = 41245
+verify_protected s+lto text = 3656
+verify_protected s+lto ram = 104
+verify_protected s+lto stack = 1024
+verify_protected s+lto insns = 43681
+
+verify_sealed 1 text = 8473
+verify_sealed 1 ram = 104
+verify_sealed 1 stack = 992
+verify_sealed 1 insns = 47028
+verify_sealed 2 text = 7724
+verify_sealed 2 ram = 104
+verify_sealed 2 stack = 928
+verify_sealed 2 insns = 41830
+verify_sealed 3 text = 8512
+verify_sealed 3 ram = 104
+verify_sealed 3 stack = 928
+verify_sealed 3 insns = 41667
+verify_sealed s text = 7519
+verify_sealed s ram = 104
+verify_sealed s stack = 992
+verify_sealed s insns = 47492
+verify_sealed z text = 8069
+verify_sealed z ram = 104
+verify_sealed z stack = 1152
+verify_sealed z insns = 51341
+verify_sealed 3+lto text = 6346
+verify_sealed 3+lto ram = 104
+verify_sealed 3+lto stack = 1296
+verify_sealed 3+lto insns = 41248
+verify_sealed s+lto text = 3664
+verify_sealed s+lto ram = 104
+verify_sealed s+lto stack = 1024
+verify_sealed s+lto insns = 43684
+
+insert_protected 1 text = 9669
+insert_protected 1 ram = 104
+insert_protected 1 stack = 1280
+insert_protected 1 insns = 88064
+insert_protected 2 text = 10832
+insert_protected 2 ram = 104
+insert_protected 2 stack = 1168
+insert_protected 2 insns = 77790
+insert_protected 3 text = 11560
+insert_protected 3 ram = 104
+insert_protected 3 stack = 1168
+insert_protected 3 insns = 77463
+insert_protected s text = 8883
+insert_protected s ram = 104
+insert_protected s stack = 1264
+insert_protected s insns = 89184
+insert_protected z text = 9373
+insert_protected z ram = 104
+insert_protected z stack = 1408
+insert_protected z insns = 96581
+insert_protected 3+lto text = 9466
+insert_protected 3+lto ram = 104
+insert_protected 3+lto stack = 1344
+insert_protected 3+lto insns = 77034
+insert_protected s+lto text = 4976
+insert_protected s+lto ram = 104
+insert_protected s+lto stack = 1200
+insert_protected s+lto insns = 81951
+
+insert_sealed 1 text = 9689
+insert_sealed 1 ram = 104
+insert_sealed 1 stack = 1280
+insert_sealed 1 insns = 88073
+insert_sealed 2 text = 10852
+insert_sealed 2 ram = 104
+insert_sealed 2 stack = 1168
+insert_sealed 2 insns = 77799
+insert_sealed 3 text = 11580
+insert_sealed 3 ram = 104
+insert_sealed 3 stack = 1168
+insert_sealed 3 insns = 77472
+insert_sealed s text = 8921
+insert_sealed s ram = 104
+insert_sealed s stack = 1264
+insert_sealed s insns = 89200
+insert_sealed z text = 9411
+insert_sealed z ram = 104
+insert_sealed z stack = 1408
+insert_sealed z insns = 96597
+insert_sealed 3+lto text = 9474
+insert_sealed 3+lto ram = 104
+insert_sealed 3+lto stack = 1344
+insert_sealed 3+lto insns = 77037
+insert_sealed s+lto text = 4984
+insert_sealed s+lto ram = 104
+insert_sealed s+lto stack = 1200
+insert_sealed s+lto insns = 81954
+
+update_protected 1 text = 8911
+update_protected 1 ram = 104
+update_protected 1 stack = 1104
+update_protected 1 insns = 93211
+update_protected 2 text = 9446
+update_protected 2 ram = 104
+update_protected 2 stack = 992
+update_protected 2 insns = 82869
+update_protected 3 text = 10174
+update_protected 3 ram = 104
+update_protected 3 stack = 992
+update_protected 3 insns = 82542
+update_protected s text = 8221
+update_protected s ram = 104
+update_protected s stack = 1104
+update_protected s insns = 94270
+update_protected z text = 8731
+update_protected z ram = 104
+update_protected z stack = 1248
+update_protected z insns = 101923
+update_protected 3+lto text = 7832
+update_protected 3+lto ram = 104
+update_protected 3+lto stack = 1216
+update_protected 3+lto insns = 82118
+update_protected s+lto text = 4344
+update_protected s+lto ram = 104
+update_protected s+lto stack = 1104
+update_protected s+lto insns = 87104
+
+update_sealed 1 text = 8931
+update_sealed 1 ram = 104
+update_sealed 1 stack = 1104
+update_sealed 1 insns = 93220
+update_sealed 2 text = 9466
+update_sealed 2 ram = 104
+update_sealed 2 stack = 992
+update_sealed 2 insns = 82878
+update_sealed 3 text = 10194
+update_sealed 3 ram = 104
+update_sealed 3 stack = 992
+update_sealed 3 insns = 82551
+update_sealed s text = 8259
+update_sealed s ram = 104
+update_sealed s stack = 1104
+update_sealed s insns = 94286
+update_sealed z text = 8769
+update_sealed z ram = 104
+update_sealed z stack = 1248
+update_sealed z insns = 101939
+update_sealed 3+lto text = 7840
+update_sealed 3+lto ram = 104
+update_sealed 3+lto stack = 1216
+update_sealed 3+lto insns = 82121
+update_sealed s+lto text = 4352
+update_sealed s+lto ram = 104
+update_sealed s+lto stack = 1104
+update_sealed s+lto insns = 87107

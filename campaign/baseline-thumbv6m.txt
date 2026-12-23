@@ -1,0 +1,56 @@
+# vanadium-rs campaign baseline.
+# Distinct successful SINGLE faults (model a, one skipped instruction, plus
+# model c, one flipped instruction bit; a fault that succeeds on several
+# inputs counts once) per gated firmware image and build configuration:
+#   <image> <configuration> = <count>
+# The gate fails when a line is exceeded. A missing line means 0.
+# The goal is to bring every line to 0.
+# Measured with rustc 1.100.0 (0ef1bc386 2026-11-09) for thumbv6m-none-eabi.
+
+verify_protected 1 = 5
+verify_protected 2 = 2
+verify_protected 3 = 2
+verify_protected s = 9
+verify_protected z = 8
+verify_protected 3+lto = 0
+verify_protected s+lto = 0
+
+verify_sealed 1 = 4
+verify_sealed 2 = 3
+verify_sealed 3 = 3
+verify_sealed s = 9
+verify_sealed z = 8
+verify_sealed 3+lto = 0
+verify_sealed s+lto = 0
+
+insert_protected 1 = 14
+insert_protected 2 = 1
+insert_protected 3 = 1
+insert_protected s = 9
+insert_protected z = 12
+insert_protected 3+lto = 1
+insert_protected s+lto = 11
+
+insert_sealed 1 = 14
+insert_sealed 2 = 2
+insert_sealed 3 = 1
+insert_sealed s = 9
+insert_sealed z = 10
+insert_sealed 3+lto = 1
+insert_sealed s+lto = 11
+
+update_protected 1 = 4
+update_protected 2 = 2
+update_protected 3 = 2
+update_protected s = 6
+update_protected z = 5
+update_protected 3+lto = 2
+update_protected s+lto = 0
+
+update_sealed 1 = 4
+update_sealed 2 = 2
+update_sealed 3 = 2
+update_sealed s = 6
+update_sealed z = 5
+update_sealed 3+lto = 0
+update_sealed s+lto = 0
