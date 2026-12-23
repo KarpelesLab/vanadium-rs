@@ -1,0 +1,686 @@
+// Copyright the vanadium-rs contributors.
+// Rust port of ph-vanadium by ZKNox (see NOTICE).
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes the seed inputs of the targets: `seeds/<target>/<name>`.
+//!
+//! ```sh
+//! cargo run --release --example seeds -- seeds
+//! ```
+//!
+//! A seed is a small input that reaches far: an honest session, a replay,
+//! a commit that is not acknowledged. Each is built here from the fields
+//! of its format, so that it can be read and made again when a format
+//! changes, and is run through its target before it is written.
+
+use std::path::Path;
+
+use vanadium_rs::proof::Entry;
+use vanadium_rs::wire::{
+    COMMIT_REQUEST_SIZE, CommitRequest, MAX_RESPONSE_SIZE, PageResponse, SendRequest, exit_request,
+    fatal_request, manifest_request, page_request, recv_request, write_commit_response,
+};
+use vanadium_rs_fuzz::honest::{self, PlainHost};
+use vanadium_rs_fuzz::memory::{Layout, page_of, page_table};
+use vanadium_rs_fuzz::{
+    TARGETS, abort_on_glitch, merkle, packager, page_server, pager_host, pager_layout, pager_start,
+};
+use vanadium_rs_host::package::Package;
+use vanadium_rs_host::tree::Tree;
+
+/// The place of `addr` in `table`: the index of its page, then its
+/// offset.
+fn place(table: &[u32], addr: u32) -> u16 {
+    let index = table.iter().position(|page| *page == page_of(addr));
+    let index = index.unwrap_or_else(|| panic!("{addr:#x} is not in the table"));
+    (index as u16) << 8 | (addr & 0xff) as u16
+}
+
+/// A session of `pager_host`.
+struct Hosted {
+    bytes: Vec<u8>,
+    table: Vec<u32>,
+}
+
+/// An edit of a reply: the exchange, counted from 1, the action and its
+/// parameters.
+type Edit = (u8, u8, u16, u8);
+
+/// No edit: an honest host.
+const HONEST: Edit = (0, 0, 0, 0);
+
+impl Hosted {
+    /// `caches` is 0 for one slot in each cache, 1 for three, two and two.
+    fn new(caches: u8, layout: usize) -> Self {
+        let package = pager_host::package(layout);
+        Self {
+            bytes: vec![caches | (layout as u8) << 1, 0x5e],
+            table: pager_host::page_table(&Layout::of(package.manifest())),
+        }
+    }
+
+    fn op(&mut self, op: u8, addr: u32, arg: u16, (at, action, a, b): Edit) -> &mut Self {
+        let operation = pager_host::Operation {
+            op,
+            place: place(&self.table, addr),
+            arg,
+            at,
+            action,
+            a,
+            b,
+        };
+        self.bytes.extend(operation.to_bytes());
+        self
+    }
+}
+
+fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use pager_host::op::*;
+    let (code, data, heap, stack) = (0x0001_0000, 0x0002_0000, 0x0002_0300, 0x7fff_fc00);
+
+    // Every operation, with an honest host.
+    let mut honest = Hosted::new(1, 0);
+    honest
+        .op(FETCH, code, 0, HONEST)
+        .op(FETCH, code + 0xfe, 0, HONEST)
+        .op(FETCH, code + 0x3fe, 0, HONEST)
+        .op(FETCH | 0x10, code + 1, 0, HONEST)
+        .op(LOAD_WORD, data + 4, 0, HONEST)
+        .op(LOAD_HALF, data + 0x1fe, 0, HONEST)
+        .op(LOAD_BYTE, data + 0x2ff, 0, HONEST)
+        .op(LOAD_WORD, data + 0xfe, 0, HONEST)
+        .op(STORE_WORD, data + 0x10, 1, HONEST)
+        .op(STORE_BYTE, data + 0x100, 2, HONEST)
+        .op(STORE_HALF, stack + 0x3f0, 3, HONEST)
+        .op(STORE_WORD, heap, 4, HONEST)
+        .op(STORE_WORD, code, 5, HONEST)
+        .op(READ, data + 0x80, 600, HONEST)
+        .op(WRITE, data + 0x90, 700, HONEST)
+        .op(READ, data + 0x80, 767, HONEST)
+        .op(SEND, data, 300, HONEST)
+        .op(SEND, data, 599, HONEST)
+        .op(RECEIVE, data + 0x100, 400, HONEST)
+        .op(RECEIVE | 0x10, stack + 0x200, 0xffff, HONEST)
+        .op(WRITE, code + 0x3f0, 32, HONEST)
+        .op(READ, data + 0x6f0, 600, HONEST)
+        .op(NOTICE, 0, 7, HONEST)
+        .op(START, 0, 0, HONEST)
+        .op(RESTART, 0, 0, HONEST)
+        .op(LOAD_WORD, data + 0x10, 0, HONEST)
+        .op(NOTICE | 0x10, 0, 0, HONEST);
+
+    // One slot in each cache: every access of another page commits one.
+    let mut evictions = Hosted::new(0, 0);
+    for page in 0..7 {
+        evictions.op(STORE_WORD, data + page * 0x100 + 8, page as u16, HONEST);
+    }
+    for page in 0..4 {
+        evictions.op(STORE_HALF, stack + page * 0x100 + 0x40, page as u16, HONEST);
+    }
+    for page in 0..7 {
+        evictions.op(LOAD_WORD, data + page * 0x100 + 8, 0, HONEST);
+    }
+    evictions
+        .op(WRITE, data + 0xf0, 700, HONEST)
+        .op(FETCH, code + 0x1fe, 0, HONEST)
+        .op(READ, stack, 768, HONEST);
+
+    // Old versions of a page, each with the proof it had, and each half
+    // of one with the other half of the current one.
+    let (a, b) = (data, data + 0x100);
+    let mut replay = Hosted::new(0, 0);
+    replay
+        .op(STORE_WORD, a, 1, HONEST)
+        .op(LOAD_WORD, b, 0, HONEST)
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(STORE_WORD, a, 2, HONEST)
+        .op(LOAD_WORD, b, 0, HONEST)
+        .op(LOAD_WORD, a, 0, (2, 6, 0, 0))
+        .op(LOAD_WORD, a, 0, (2, 6, 1, 0))
+        .op(LOAD_WORD, a, 0, (2, 7, 1, 0))
+        .op(LOAD_WORD, a, 0, (2, 8, 1, 0))
+        .op(LOAD_WORD, a, 0, (2, 5, 3, 0))
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(READ, a, 512, HONEST);
+
+    // A page of an earlier launch, and a manifest that is not the one
+    // that was signed.
+    let mut launches = Hosted::new(0, 0);
+    launches
+        .op(STORE_WORD, a, 1, HONEST)
+        .op(LOAD_WORD, b, 0, HONEST)
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(RESTART, 0, 0, HONEST)
+        .op(LOAD_WORD, a, 0, (1, 6, 1, 0))
+        .op(LOAD_WORD, b, 0, (1, 5, 0, 0))
+        .op(RESTART, 0, 0, (1, 2, 700, 0))
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(RESTART, 0, 0, (1, 3, 100, 0))
+        .op(RESTART, 0, 0, (1, 1, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(LOAD_WORD, a, 0, HONEST);
+
+    // Counters that no host can authenticate, forged with the keys of the
+    // launch, and the plain edits of a page.
+    let mut forged = Hosted::new(1, 0);
+    forged
+        .op(FETCH, code, 0, (1, 11, 0, 0))
+        .op(FETCH, code, 0, (1, 11, 0, 4))
+        .op(FETCH, code, 0, (1, 11, 7, 2))
+        .op(LOAD_WORD, a, 0, (1, 11, 0, 0))
+        .op(LOAD_WORD, a, 0, (1, 11, 0, 3))
+        .op(FETCH, code, 0, (1, 2, 5, 0))
+        .op(FETCH, code, 0, (1, 2, 256 * 8 + 1, 0))
+        .op(FETCH, code, 0, (1, 3, 291, 0))
+        .op(FETCH, code, 0, (1, 4, 0, 0))
+        .op(FETCH, code, 0, (1, 15, 0, 0))
+        .op(LOAD_WORD, a, 0, (1, 12, 0, 0))
+        .op(LOAD_WORD, a, 0, (1, 13, 1, 0))
+        .op(LOAD_WORD, a, 0, (1, 13, 0, 1))
+        .op(LOAD_WORD, a, 0, (1, 14, 0, b'L'))
+        .op(LOAD_WORD, a, 0, (1, 14, 1, b'x'))
+        .op(LOAD_WORD, a, 0, (1, 10, 292, 9))
+        .op(LOAD_WORD, a, 0, (1, 9, 300, 1))
+        .op(FETCH, code, 0, HONEST)
+        .op(LOAD_WORD, a, 0, HONEST);
+
+    // Commits that are not acknowledged: the pager stops, and a reset
+    // starts it again.
+    let mut stops = Hosted::new(0, 0);
+    stops
+        .op(STORE_WORD, a, 1, HONEST)
+        .op(LOAD_WORD, b, 0, (1, 2, 9, 0))
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(STORE_WORD, a, 2, HONEST)
+        .op(NOTICE, 0, 1, HONEST)
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, a, 3, HONEST)
+        .op(LOAD_WORD, b, 0, (1, 1, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, heap + 0x200, 4, (3, 3, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(WRITE, a + 0x80, 600, (2, 12, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, a, 5, HONEST)
+        .op(LOAD_WORD, b, 0, (1, 6, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(WRITE, a + 0x80, 600, (2, 2, 3, 0))
+        .op(READ, a, 768, HONEST)
+        .op(SEND, a, 100, (1, 4, 0, 0))
+        .op(RECEIVE, a, 100, (1, 4, 60, 0))
+        .op(RECEIVE, a, 100, (1, 3, 50, 0))
+        .op(NOTICE, 0, 0, (1, 4, 0, 0))
+        .op(LOAD_WORD, a, 0, HONEST);
+
+    // The three sections next to each other, from address 0.
+    let mut adjacent = Hosted::new(1, 1);
+    adjacent
+        .op(FETCH, 0x2fc, 0, HONEST)
+        .op(FETCH, 0x2fe, 0, HONEST)
+        .op(READ, 0x2f0, 768, HONEST)
+        .op(WRITE, 0x7c0, 600, HONEST)
+        .op(READ, 0x700, 768, HONEST)
+        .op(WRITE, 0x2f0, 100, HONEST)
+        .op(READ, 0xb80, 300, HONEST)
+        .op(LOAD_WORD, 0, 0, HONEST)
+        .op(STORE_WORD, 0xbfc, 1, HONEST);
+
+    // No initialized data: the tree starts empty. A stack that starts in
+    // the middle of a page.
+    let mut empty = Hosted::new(0, 2);
+    empty
+        .op(STORE_WORD, 0x8000_0000, 1, HONEST)
+        .op(STORE_WORD, 0x8000_0200, 2, HONEST)
+        .op(STORE_WORD, 0xffff_fe00, 3, HONEST)
+        .op(LOAD_WORD, 0xffff_fb80, 0, HONEST)
+        .op(LOAD_WORD, 0xffff_fc00, 0, HONEST)
+        .op(LOAD_WORD, 0x8000_0000, 0, HONEST)
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, 0x8000_0000, 1, (1, 4, 32, 7))
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, 0x8000_0100, 1, (2, 12, 0, 0))
+        .op(FETCH, 0x41fe, 0, HONEST);
+
+    vec![
+        ("honest", honest.bytes),
+        ("evictions", evictions.bytes),
+        ("replay", replay.bytes),
+        ("launches", launches.bytes),
+        ("forged", forged.bytes),
+        ("stops", stops.bytes),
+        ("adjacent", adjacent.bytes),
+        ("empty_tree", empty.bytes),
+    ]
+}
+
+/// The operations of an honest session, on the pages of `table`.
+fn guest(table: &[u32], operations: &[(u8, u32, u16)]) -> Vec<u8> {
+    let bytes = operations.iter().flat_map(|(op, addr, arg)| {
+        let operation = honest::Operation {
+            op: *op,
+            place: place(table, *addr),
+            arg: *arg,
+        };
+        operation.to_bytes()
+    });
+    bytes.collect()
+}
+
+/// Operations that go through the sections of `layout`: around the
+/// start of each, and where the data and the stack grow.
+fn tour(layout: &Layout, bss: u32) -> Vec<(u8, u32, u16)> {
+    use honest::op::*;
+    let (code, data, stack) = (layout.code.start, layout.data.start, layout.stack.end);
+    let heap = page_of(bss);
+    vec![
+        (FETCH, code, 0),
+        (FETCH, code + 0xfe, 0),
+        (FETCH_ANY, code + 1, 0),
+        (LOAD + 2, data, 0),
+        (STORE + 2, data + 8, 1),
+        (STORE, heap, 2),
+        (STORE + 1, heap.wrapping_add(0x100), 3),
+        (STORE + 2, stack.wrapping_sub(0x100), 4),
+        (STORE + 2, stack.wrapping_sub(0x200), 5),
+        (WRITE, data + 0x80, 300),
+        (READ, data, 512),
+        (READ, code + 0x80, 300),
+        (SEND, data, 200),
+        (RECEIVE, data + 2, 300),
+        (WRITE, stack.wrapping_sub(0x180), 500),
+        (READ, stack.wrapping_sub(0x200), 599),
+        (LOAD + 2, heap, 0),
+        (STORE + 2, code, 6),
+    ]
+}
+
+fn pager_layout_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let seed = |header: [u8; pager_layout::HEADER]| {
+        let host = PlainHost::new(pager_layout::manifest(header)).expect("a small application");
+        let manifest = host.manifest();
+        let layout = Layout::of(manifest);
+        let table = page_table(&layout, &[manifest.bss]);
+        let operations = guest(&table, &tour(&layout, manifest.bss));
+        [&header[..], &operations].concat()
+    };
+    // The regions of the code, of the data and of the stack, and what is
+    // done to the manifest.
+    let regions =
+        |code: u8, data: u8, stack: u8, mode: u8| code | data << 2 | stack << 4 | mode << 6;
+    vec![
+        // As a linker script places them.
+        (
+            "apart",
+            seed([regions(1, 2, 3, 0), 0, 3, 0, 0x1b, 0, 20, 3, 1, 2, 0, 0]),
+        ),
+        // One after the other.
+        (
+            "adjacent",
+            seed([regions(1, 1, 1, 0), 0, 1, 2, 0x1a, 0, 9, 2, 1, 2, 0, 0]),
+        ),
+        // At the end of the address space: the code holds its last page.
+        (
+            "top",
+            seed([regions(3, 3, 3, 0), 31, 0, 8, 0x12, 0, 6, 2, 1, 2, 0, 0]),
+        ),
+        // Ends that are inside a page, and a `bss` that is.
+        (
+            "inside_a_page",
+            seed([
+                regions(1, 2, 3, 0),
+                0,
+                0x13,
+                0,
+                0x1b,
+                0x0a,
+                20,
+                0x23,
+                1,
+                2,
+                0,
+                0,
+            ]),
+        ),
+        // A manifest that the device refuses: its version.
+        (
+            "refused",
+            seed([regions(1, 2, 3, 3), 0, 3, 0, 0x1b, 0, 20, 3, 1, 2, 0, 3]),
+        ),
+    ]
+}
+
+fn packager_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let seed = |header: [u8; packager::HEADER]| {
+        let spec = packager::Spec::read(header);
+        let Ok(package) = Package::build(&spec.spec()) else {
+            return header.to_vec();
+        };
+        let manifest = package.manifest();
+        let layout = Layout::of(manifest);
+        let table = page_table(&layout, &[manifest.bss]);
+        let operations = guest(&table, &tour(&layout, manifest.bss));
+        [&header[..], &operations].concat()
+    };
+    let regions = |code: u8, data: u8, stack: u8| code | data << 2 | stack << 4;
+    vec![
+        (
+            "apart",
+            seed([regions(1, 2, 3), 0, 4, 0, 3, 4, 20, 4, 1, 7, 2]),
+        ),
+        (
+            "adjacent",
+            seed([regions(1, 1, 1), 0, 2, 2, 2, 3, 9, 3, 0x21, 7, 2]),
+        ),
+        // The data starts inside the code: two pages at one address.
+        (
+            "data_in_the_code",
+            seed([regions(1, 1, 3), 0, 4, 2, 4, 2, 20, 4, 0x43, 7, 2]),
+        ),
+        // One of each refusal that a number can cause.
+        (
+            "no_code",
+            seed([regions(1, 2, 3), 0, 0, 0, 3, 4, 20, 4, 1, 7, 2]),
+        ),
+        (
+            "code_length",
+            seed([regions(1, 2, 3), 0, 0xe4, 0, 3, 4, 20, 4, 1, 7, 2]),
+        ),
+        (
+            "stack_range",
+            seed([regions(1, 2, 3), 0, 4, 0, 3, 4, 20, 0, 1, 7, 2]),
+        ),
+        (
+            "heap_size",
+            seed([regions(1, 2, 3), 0, 4, 0, 3, 0xe4, 20, 4, 1, 7, 2]),
+        ),
+        // The code wraps around the address space: built, and refused by
+        // the device.
+        (
+            "wraps",
+            seed([regions(3, 2, 1), 31, 4, 0, 3, 4, 20, 4, 1, 7, 2]),
+        ),
+    ]
+}
+
+fn pager_start_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use pager_start::flag::*;
+    let valid = pager_start::valid_manifest().to_bytes();
+    let zeros = [0; 160];
+    // The operations of the guest, then the script of the host.
+    let layout = Layout::of(&pager_start::valid_manifest());
+    let table = page_table(&layout, &[0x0002_0000]);
+    let guest = |operations: &[(u8, u32, u8)]| -> Vec<u8> {
+        let bytes = operations.iter().flat_map(|(kind, addr, arg)| {
+            let [p0, p1] = place(&table, *addr).to_le_bytes();
+            [*kind, p0, p1, *arg]
+        });
+        bytes.collect()
+    };
+    let operations = guest(&[
+        (0, 0x0001_0000, 1),
+        (0, 0x0001_00fe, 1),
+        (1, 0x0001_0010, 2),
+        (2, 0x0002_0000, 2),
+        (1, 0x0002_0000, 2),
+        (2, 0x7fff_ff00, 2),
+        (2, 0x0002_0100, 2),
+        (3, 0x0001_0080, 100),
+        (1, 0x0002_0000, 2),
+        (0, 0x0001_0200, 1),
+        (1, 0, 0),
+        (2, 0x0001_0000, 0),
+    ]);
+    let start = |flags: u8, length: u8, a: u8, manifest: &[u8], rest: &[u8]| {
+        let count = (rest.len() / pager_start::RECORD).min(12) as u8;
+        [&[flags, length, a, 0, count, 1][..], manifest, rest].concat()
+    };
+    let mut version = zeros;
+    version[0] = 3;
+    let mut stack_end = zeros;
+    stack_end[104] = 0x10;
+    let script = [0, 0, 3, 7, 0, 5, 0, 0, 1, 0, 0, 4, 200, 0, 2, 0, 6, 7, 0, 0];
+    vec![
+        // The difference from the valid manifest is nothing.
+        ("honest", start(0, 0, 0, &zeros, &operations)),
+        ("raw", start(RAW, 0, 0, &valid, &operations)),
+        (
+            "scripted",
+            start(0, 0, 0, &zeros, &[&operations[..], &script].concat()),
+        ),
+        ("signature_bit", start(2, 0, 77, &zeros, &[])),
+        ("signature_bytes", start(4, 0, 31, &zeros, &[])),
+        ("signature_of_another", start(6, 0, 0, &version, &[])),
+        ("transport", start(TRANSPORT, 0, 0, &zeros, &[])),
+        ("no_seed", start(NO_SEED, 0, 0, &zeros, &[])),
+        ("short", start(LENGTH, 26, 0, &zeros, &[])),
+        ("long", start(LENGTH, 250, 0, &zeros, &[])),
+        ("version", start(0, 0, 0, &version, &[])),
+        ("stack_end", start(0, 0, 0, &stack_end, &[])),
+    ]
+}
+
+fn merkle_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use merkle::op::*;
+    let session = |header: [u8; 4], operations: &[(u8, u8, u16, u8, u8)]| {
+        let records = operations
+            .iter()
+            .flat_map(|(op, which, counter, spoil, a)| {
+                let operation = merkle::Operation {
+                    op: *op,
+                    which: *which,
+                    counter: *counter,
+                    spoil: *spoil,
+                    a: *a,
+                    b: 1,
+                    c: 2,
+                };
+                operation.to_bytes()
+            });
+        [&header[..], &records.collect::<Vec<u8>>()].concat()
+    };
+    // Every way to spoil, on each operation.
+    let spoiled: Vec<_> = (1..=merkle::SPOILS)
+        .flat_map(|spoil| {
+            [
+                (VERIFY, spoil, 0, spoil, 3),
+                (UPDATE, spoil, 9, spoil, 3),
+                (INSERT, spoil, 1, spoil, 3),
+            ]
+        })
+        .collect();
+    let honest = [
+        (VERIFY, 0, 0, 0, 0),
+        (VERIFY, 4, 0, 0, 0),
+        (INSERT, 1, 1, 0, 0),
+        (INSERT, 2, 1, 0, 0),
+        (UPDATE, 5, 2, 0, 0),
+        (UPDATE, 6, 3, 0, 0),
+        (INSERT, 3, 1, 0, 0),
+        (VERIFY, 7, 0, 0, 0),
+        (UPDATE, 0, 9, 0, 0),
+        // The entry and the proof of before the update.
+        (VERIFY, 0, 0, 9, 8),
+        (UPDATE, 0, 10, 9, 8),
+    ];
+    let growing: Vec<_> = (0..20).map(|turn| (INSERT, turn, 1, 0, 0)).collect();
+    vec![
+        ("honest", session([5, 1, 0, 0], &honest)),
+        ("from_nothing", session([0, 1, 0, 0], &growing)),
+        ("spoiled", session([7, 2, 0, 0], &spoiled)),
+        ("spoiled_larger", session([33, 2, 0, 0], &spoiled)),
+        // A device that was given another size than that of the tree.
+        ("size_at_its_end", session([6, 3, 4, 5], &honest)),
+        ("size_of_nothing", session([6, 3, 5, 2], &honest)),
+        ("size_one_more", session([6, 3, 6, 5], &honest)),
+        ("size_one_less", session([7, 3, 7, 6], &honest)),
+    ]
+}
+
+fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let package = pager_host::package(0);
+    let entry = Entry::new(0x0002_0100, 3);
+
+    let mut commit = [0; COMMIT_REQUEST_SIZE];
+    let mut request = CommitRequest::new(&mut commit, entry).expect("the size of a commit");
+    request.data_mut().fill(0x11);
+    request.mac_mut().fill(0x22);
+
+    let mut send = [0; 64];
+    let mut request = SendRequest::new(&mut send, 14).expect("a short send");
+    request.push(b"hello, device!").expect("the size announced");
+    let send = request.finish().expect("a complete send").to_vec();
+
+    // A page, alone and with proofs of several lengths.
+    let page = &package.pages()[5];
+    let response = PageResponse {
+        data: &page.data,
+        counter: page.counter,
+        mac: &page.mac,
+    };
+    let proof = |entries: u32| {
+        let mut tree = Tree::new();
+        for index in 0..entries {
+            tree.insert(Entry::new(index << 8, 0))
+                .expect("a new address");
+        }
+        tree.proof(0).expect("an entry")
+    };
+    let writeable = |entries: u32| {
+        let mut out = [0; MAX_RESPONSE_SIZE];
+        let len = response.write_writeable(&mut out, proof(entries).nodes());
+        out[..len.expect("room for any proof")].to_vec()
+    };
+    let mut read_only = [0; 292];
+    response
+        .write_read_only(&mut read_only)
+        .expect("the size of a page");
+    let mut committed = [0; 100];
+    let len = write_commit_response(&mut committed, proof(5).nodes()).expect("room");
+
+    vec![
+        ("manifest", package.manifest().to_bytes().to_vec()),
+        ("request_manifest", manifest_request().to_vec()),
+        ("request_page", page_request(0x0002_0100).to_vec()),
+        ("request_commit", commit.to_vec()),
+        ("request_send", send),
+        ("request_receive", recv_request(1349).to_vec()),
+        ("request_exit", exit_request(7).to_vec()),
+        ("request_fatal", fatal_request().to_vec()),
+        ("page_of_the_code", read_only.to_vec()),
+        ("page_without_a_node", writeable(1)),
+        ("page_with_a_proof", writeable(6)),
+        ("commit_reply", committed[..len].to_vec()),
+        ("no_node", vec![0]),
+    ]
+}
+
+fn page_server_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let header = [0x39, 0, 4, 0, 3, 4, 20, 4, 1, 7, 2];
+    let spec = packager::Spec::read(header);
+    let package = Package::build(&spec.spec()).expect("a plain specification");
+    let manifest = package.manifest();
+    let table = page_table(&Layout::of(manifest), &[manifest.bss]);
+    let page = |addr: u32| (place(&table, addr) >> 8) as u8;
+    let (code, data, heap) = (manifest.code.start, manifest.data.start, manifest.bss);
+    let session =
+        |records: &[[u8; page_server::RECORD]]| [&header[..], records.as_flattened()].concat();
+
+    // What a pager sends: the manifest, pages, commits of the next
+    // version, the first commits of new pages.
+    let honest = session(&[
+        [0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, page(code), 0, 0, 0, 0, 0],
+        [1, 0, page(data), 0, 0, 0, 0, 0],
+        [3, 0, page(data), 0, 0, 0, 1, 0],
+        [1, 0, page(data), 0, 0, 0, 0, 0],
+        [3, 0, page(data), 0, 0, 0, 2, 0],
+        [3, 0, page(heap), 0, 0, 0, 3, 0],
+        [3, 0, page(heap + 0x100), 0, 0, 0, 4, 0],
+        [1, 0, page(heap), 0, 0, 0, 0, 0],
+        [5, 100, 0, 0, 0, 2, 5, 0],
+        [9, 200, 0, 0, 0, 0, 6, 0],
+        [6, 0, 0, 150, 0, 0, 0, 0],
+        [6, 0, 0, 150, 0, 0, 0, 0],
+        [7, 0, 0, 3, 0, 0, 0, 0],
+        [8, 0, 0, 0, 0, 0, 0, 0],
+    ]);
+    // What it never sends: each refusal of the table.
+    let refusals = session(&[
+        [2, 1, page(code), 0, 0, 0, 0, 0],
+        [1, 0, page(heap), 0, 0, 0, 0, 0],
+        [3, 0, page(code), 0, 0, 0, 1, 0],
+        [4, 0, page(data), 0, 0, 1, 1, 0],
+        [4, 0, page(data), 0, 0, 2, 1, 0],
+        [4, 0, page(heap), 9, 0, 3, 1, 0],
+        [3, 0xc0, page(data), 0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 0, 0, 0, 0xe0],
+        [1, 0, page(code), 0, 0, 0, 0, 0xe1],
+        [1, 0, page(data), 0, 0, 0, 0, 0xe3],
+        [3, 0, page(data), 0, 0, 0, 1, 0xe2],
+        [1, 0, page(data), 0, 0, 0, 0, 0xc3],
+        [5, 0, 2, 0, 0, 47, 5, 0],
+        [5, 0, 2, 0, 0, 47, 5, 0],
+        [5, 0, 2, 0, 0, 47, 5, 0],
+        [9, 0xff, 0xff, 0, 0, 0, 6, 0],
+        [9, 0xff, 0xff, 0, 0, 0, 6, 0],
+        [6, 0, 0, 0xff, 0xff, 0, 0, 0xfc],
+        [11, 0, page(code), 0, 0, 1, 0, 0],
+        [11, 1, page(code), 0, 0, 5, 0, 0],
+        [11, 3, 1, 0, 2, 6, 0, 0],
+        [11, 3, 1, 0, 0, 7, 0, 0],
+    ]);
+    // A hook of each kind, and a request under it.
+    let hooks: Vec<_> = (0..5)
+        .flat_map(|hook| {
+            [
+                [10, 0, 0, 0, 0, hook, 0, 0],
+                [1, 0, page(data), 0, 0, 0, 0, 0],
+                [3, 0, page(data), 0, 0, 0, 1, 0],
+                [11, 3, 0, 0, 0, 7, 0, 0],
+            ]
+        })
+        .collect();
+    vec![
+        ("honest", honest),
+        ("refusals", refusals),
+        ("hooks", session(&hooks)),
+    ]
+}
+
+fn main() -> std::io::Result<()> {
+    let directory = std::env::args().nth(1).unwrap_or_else(|| "seeds".into());
+    abort_on_glitch();
+    let seeds = [
+        ("pager_host", pager_host_seeds()),
+        ("pager_layout", pager_layout_seeds()),
+        ("packager", packager_seeds()),
+        ("pager_start", pager_start_seeds()),
+        ("merkle", merkle_seeds()),
+        ("wire", wire_seeds()),
+        ("page_server", page_server_seeds()),
+    ];
+    for (target, seeds) in seeds {
+        let (_, run) = TARGETS
+            .iter()
+            .find(|(name, _)| *name == target)
+            .expect("a target of the library");
+        let directory = Path::new(&directory).join(target);
+        std::fs::create_dir_all(&directory)?;
+        for (name, bytes) in seeds {
+            // A seed that fails is not written.
+            println!("{target}/{name}: {} bytes", bytes.len());
+            run(&bytes);
+            if target == "pager_host" {
+                println!("  {:?}", pager_host::run_with_stats(&bytes));
+            }
+            if target == "pager_layout" {
+                println!("  {:?}", pager_layout::run_with_stats(&bytes));
+            }
+            if target == "packager" {
+                println!("  {:?}", packager::run_with_stats(&bytes));
+            }
+            std::fs::write(directory.join(name), bytes)?;
+        }
+    }
+    Ok(())
+}
