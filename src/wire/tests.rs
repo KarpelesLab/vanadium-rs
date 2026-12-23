@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tests of the wire format: the sizes, the bytes of upstream's C structs
-//! (`vectors.rs`), round trips, and the places where a parser is stricter
-//! than upstream.
+//! (`vectors.rs`), round trips, the places where a parser is stricter than
+//! upstream, and arbitrary input.
 
 use std::vec;
 use std::vec::Vec;
@@ -14,6 +14,8 @@ use super::*;
 use crate::platform::{Platform, TransportError};
 use crate::proof::{MAX_PROOF_NODES, PROOF_NODE_SIZE, Proof, ProofNode, Side};
 use crate::testutil::{TestPlatform, hmac_sha256};
+
+mod arbitrary;
 
 /// A proof node that owns its digest.
 type Node = (Side, [u8; SHA256_SIZE]);
