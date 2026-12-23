@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cost.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cost.rs: the library is `vanadium_rs` and `glitchshield`; the name in the baseline file
 //! What the hardening costs: code size, RAM, stack and execution time of
 //! every image, measured on the fault-free runs, and the regression gate
 //! on those numbers. See the "Cost" section of `../../README.md`.
@@ -341,7 +341,7 @@ impl FnRow {
     /// A function of the library itself (not library code inlined into
     /// the firmware, which is part of the firmware function).
     pub fn is_library(&self) -> bool {
-        self.name.contains("glitchshield::")
+        self.name.contains("glitchshield::") || self.name.contains("vanadium_rs::")
     }
 }
 
@@ -743,7 +743,7 @@ fn print_functions(images: &[ImageCost], top: usize) {
     }
     if sizes.is_empty() {
         println!(
-            "\nno glitchshield:: function is left as a symbol in this configuration (all \
+            "\nno library function is left as a symbol in this configuration (all \
              inlined into the firmware functions)"
         );
         return;
@@ -985,7 +985,7 @@ pub fn write_baseline(path: &Path, arch: Arch, configs: &[ConfigCost]) -> Result
     let target = arch.target();
     let metrics: Vec<&str> = Metric::of(arch).map(Metric::key).collect();
     let mut text = format!(
-        "# glitchshield campaign cost baseline.\n\
+        "# vanadium-rs campaign cost baseline.\n\
          # What each gated firmware image costs in each build configuration, on its\n\
          # fault-free runs (worst input):\n\
          #   <image> <configuration> <metric> = <value>\n\

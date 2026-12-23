@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests_thumb.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests_thumb.rs: the inputs are 256 bytes instead of 8; the name of a temporary directory
 //! Validation of the ARMv6-M Thumb simulator: encodings cross-checked
 //! with two disassemblers, the flag semantics of the architecture manual
 //! (ARM DDI 0419), known answers produced by an independent emulator
@@ -27,7 +27,7 @@ fn machine(regs: &[(usize, u32)]) -> Machine {
         RAM_BASE + RAM_SIZE,
         CODE | 1,
         &vec![0u8; RAM_SIZE as usize],
-        [1, 2, 3, 9, 0, 0, 0, 0],
+        crate::scenario::input(&[1, 2, 3, 9]),
     );
     for (reg, value) in regs {
         machine.x[*reg] = *value;
@@ -778,7 +778,12 @@ fn control_flow() {
 #[test]
 fn exceptions_and_system() {
     // reset state
-    let m = Machine::new_thumb(0x8000_2003, CODE | 1, &[0; RAM_SIZE as usize], [0; 8]);
+    let m = Machine::new_thumb(
+        0x8000_2003,
+        CODE | 1,
+        &[0; RAM_SIZE as usize],
+        [0; INPUT_LEN],
+    );
     assert_eq!(
         (m.pc, m.x[SP], m.x[LR], m.x[APSR]),
         (CODE, 0x8000_2000, u32::MAX, 0)
@@ -1273,7 +1278,7 @@ fn every_encoding_against_llvm_objdump() {
         }
     }
 
-    let dir = std::env::temp_dir().join(format!("glitchshield-thumb-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vanadium-campaign-thumb-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut source = String::from(".syntax unified\n.thumb\n.text\n");
     for word in &words {

@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests.rs: the inputs are 256 bytes instead of 8
 //! Simulator validation against the RISC-V specification: hand-checked
 //! encodings and the corner cases of the instruction semantics.
 
@@ -22,7 +22,7 @@ fn exec_bytes(code: &[u8], regs: &[(usize, u32)]) -> Result<Machine, Stop> {
     let mut machine = Machine::new(
         FLASH_BASE,
         &vec![0u8; RAM_SIZE as usize],
-        [1, 2, 3, 9, 0, 0, 0, 0],
+        crate::scenario::input(&[1, 2, 3, 9]),
     );
     for (reg, value) in regs {
         machine.x[*reg] = *value;
@@ -316,7 +316,11 @@ impl Device {
             bytes[4 * index..4 * index + 4].copy_from_slice(&word.to_le_bytes());
         }
         let ram = vec![0u8; RAM_SIZE as usize];
-        let mut machine = Machine::new(FLASH_BASE, &ram, [1, 2, 3, 9, 5, 6, 7, 8]);
+        let mut machine = Machine::new(
+            FLASH_BASE,
+            &ram,
+            crate::scenario::input(&[1, 2, 3, 9, 5, 6, 7, 8]),
+        );
         machine.policy = policy;
         Self {
             flash: Flash { bytes },
@@ -461,10 +465,14 @@ fn result_and_key_slot() {
     assert_eq!(d.sw(MMIO_UNLOCK, ACT_WIPED), Ok(0));
     assert_eq!(d.machine.actions, action_bit(ACT_WIPED));
 
-    // all eight input bytes are readable, the ninth is not
+    // all the input bytes are readable, the one after the last is not
     assert_eq!(d.lbu(MMIO_PIN + 7), Ok(8));
     assert_eq!(d.lw(MMIO_PIN + 4), Ok(0x0807_0605));
-    assert_eq!(d.lw(MMIO_PIN + 5), Err(Stop::Crash(Crash::Load)));
+    assert_eq!(d.lw(MMIO_PIN + INPUT_LEN as u32 - 4), Ok(0));
+    assert_eq!(
+        d.lw(MMIO_PIN + INPUT_LEN as u32 - 3),
+        Err(Stop::Crash(Crash::Load))
+    );
 }
 
 #[test]
@@ -532,7 +540,7 @@ fn fault_hooks() {
         bytes[6..10].copy_from_slice(&ECALL.to_le_bytes());
         Flash { bytes }
     };
-    let boot = || Machine::new(FLASH_BASE, &vec![0u8; RAM_SIZE as usize], [0; 8]);
+    let boot = || Machine::new(FLASH_BASE, &vec![0u8; RAM_SIZE as usize], [0; INPUT_LEN]);
     let mut site = Site::default();
 
     // skip: the PC moves by the length of the skipped instruction

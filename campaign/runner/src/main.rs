@@ -1,14 +1,18 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/main.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/main.rs: the firmware is built into a directory that is given and depends on the root crate; the fault window (`--hash`), the state of the tree and the wording are this project's; the inputs are 256 bytes
 // Copyright the glitchshield (Rust) contributors.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fault-injection campaign for the `glitchshield` crate.
+//! Fault-injection campaign for the `vanadium-rs` crate.
 //!
 //! Builds the victim firmware (`../firmware`) for RV32IMC and, on
 //! request, for ARMv6-M Thumb, runs it in a small simulator and injects
 //! faults into the *compiled machine code*: skipped instructions,
 //! bit-flips in fetched instruction words and in registers. See
 //! `../README.md`.
+//!
+//! The simulator, the fault models and the campaign loop are those of
+//! the campaign of the `glitchshield` crate; what is specific to this
+//! crate is in `merkle.rs`, `state.rs` and `window.rs`.
 
 #[path = "../../firmware/src/abi.rs"]
 #[allow(dead_code)]
@@ -17,9 +21,12 @@ mod campaign;
 mod cost;
 mod cpu;
 mod elf;
+mod merkle;
 mod scenario;
 #[path = "../../firmware/src/selftest_algo.rs"]
 mod selftest_algo;
+mod sha256;
+mod state;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -27,6 +34,7 @@ mod tests_cost;
 #[cfg(test)]
 mod tests_thumb;
 mod thumb;
+mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,12 +46,16 @@ use cost::{ConfigCost, ImageCost};
 use cpu::{Arch, Fault, Goal, Policy, Stop};
 use elf::Image;
 use scenario::{Role, SCENARIOS, Scenario};
+use state::{Encoding, Layout, Watch};
+use window::Window;
 
 const USAGE: &str = "\
-glitchshield fault-injection campaign
+vanadium-rs fault-injection campaign
 
-USAGE: glitchshield-campaign [OPTIONS]
+USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
 
+  --target-dir DIR      where the firmware is built: never in the source tree
+                        [default: $CARGO_TARGET_DIR/firmware]
   --quick               CI mode: two build configurations, small samples of
                         the large models
   --arch ARCH           instruction set of the victim: riscv32 (RV32IMC),
@@ -53,11 +65,18 @@ USAGE: glitchshield-campaign [OPTIONS]
                         (0 1 2 3 s z) optionally followed by +lto
                         [default: 0,1,2,3,s,z,3+lto,s+lto; quick: 3,s]
   --only LIST           only the scenarios with an image whose name contains
-                        one of these comma separated words (e.g. pin,fsm)
+                        one of these comma separated words (e.g. verify)
+  --hash in|out         whether the steps of SHA-256 are faulted. out: the
+                        faults are injected at the other steps only, and
+                        models a, b and c are exhaustive over them
+                        [default: out]
+  --setup in|out        whether the steps before the function under attack
+                        are faulted: the image reads its input and builds
+                        the trusted state there [default: out]
   --reg-samples N       trial budget of model d, per image and input
-                        [default: 1000000; quick: 150000; 0: exhaustive]
+                        [default: 300000; quick: 40000; 0: exhaustive]
   --pair-samples N      trial budget of model e, per image and input
-                        [default: 1000000; quick: 150000; 0: exhaustive]
+                        [default: 300000; quick: 40000; 0: exhaustive]
   --baseline FILE       known successful SINGLE faults (models a and c) per
                         gated image and configuration; the gate then only
                         fails when one of them gets WORSE than that.
@@ -90,11 +109,20 @@ USAGE: glitchshield-campaign [OPTIONS]
   --threads N           worker threads [default: number of CPUs, at most 8]
   --seed N              seed of the sampled models [default: 1]
   --firmware-dir DIR    firmware crate [default: next to the runner]
+  --firmware-features LIST
+                        cargo features of the firmware, comma separated.
+                        weakened: the caller of verify_protected takes the
+                        answer of the tree as a bool, to check that the gate
+                        sees it
+  --keep-images DIR     copy the ELF file of every image to
+                        DIR/<arch>/<configuration>/<image>: the build of the
+                        next configuration overwrites them
   --no-symbolize        do not call llvm-addr2line / llvm-symbolizer
   --trace ELF           debugging: run the image ELF without any fault and
                         print one line per executed instruction (pc, word,
                         registers before it), then how the run ended
-  --trace-input HEX     the eight input bytes of --trace [default: all zero]
+  --trace-input HEX     the first input bytes of --trace; the others are
+                        zero [default: all zero]
   -h, --help            this text
 
 Exit status: 0 pass, 1 a gated image lost to a single fault (more often than
@@ -121,6 +149,16 @@ struct Options {
     threads: usize,
     seed: u64,
     firmware_dir: PathBuf,
+    /// Cargo features of the firmware.
+    firmware_features: Option<String>,
+    /// Where the firmware is built.
+    target_dir: Option<PathBuf>,
+    /// Where the images are copied to.
+    keep_images: Option<PathBuf>,
+    /// `--hash in`: the steps of the hash are faulted too.
+    hash_in: bool,
+    /// `--setup in`: the steps before the function under attack too.
+    setup_in: bool,
     symbolize: bool,
     cost: bool,
     cost_baseline: Option<PathBuf>,
@@ -184,6 +222,13 @@ fn parse_args() -> Result<Options, String> {
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let mut seed = 1;
     let mut firmware_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../firmware");
+    let mut target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(&dir).join("firmware"));
+    let mut hash_in = false;
+    let mut setup_in = false;
+    let mut firmware_features = None;
+    let mut keep_images: Option<PathBuf> = None;
     let mut symbolize = true;
     let mut cost = false;
     let mut cost_baseline = None;
@@ -221,15 +266,27 @@ fn parse_args() -> Result<Options, String> {
             "--trace" => trace = Some(value(&arg)?.into()),
             "--trace-input" => {
                 let text = value(&arg)?;
-                let byte = |i: usize| {
-                    text.get(2 * i..2 * i + 2)
-                        .map(|b| u8::from_str_radix(b, 16))
+                let bad = || format!("--trace-input: '{text}' is not hex bytes");
+                if text.len() % 2 != 0 || text.len() > 2 * abi::INPUT_LEN || !text.is_ascii() {
+                    return Err(bad());
+                }
+                for (i, slot) in trace_input.iter_mut().take(text.len() / 2).enumerate() {
+                    *slot = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+                }
+            }
+            "--target-dir" => target_dir = Some(value(&arg)?.into()),
+            "--firmware-features" => firmware_features = Some(value(&arg)?),
+            "--keep-images" => keep_images = Some(value(&arg)?.into()),
+            "--hash" | "--setup" => {
+                let inside = match value(&arg)?.as_str() {
+                    "in" => true,
+                    "out" => false,
+                    other => return Err(format!("{arg}: '{other}' is neither in nor out")),
                 };
-                for (i, slot) in trace_input.iter_mut().enumerate() {
-                    match byte(i) {
-                        Some(Ok(value)) if text.len() == 2 * abi::INPUT_LEN => *slot = value,
-                        _ => return Err(format!("--trace-input: '{text}' is not 16 hex digits")),
-                    }
+                if arg == "--hash" {
+                    hash_in = inside;
+                } else {
+                    setup_in = inside;
                 }
             }
             "--configs" => {
@@ -293,6 +350,11 @@ fn parse_args() -> Result<Options, String> {
         threads,
         seed,
         firmware_dir,
+        firmware_features,
+        target_dir,
+        keep_images,
+        hash_in,
+        setup_in,
         symbolize,
         cost: cost
             || cost_baseline.is_some()
@@ -313,8 +375,8 @@ fn budget(given: Option<u64>, quick: bool) -> u64 {
     match given {
         Some(0) => u64::MAX,
         Some(n) => n,
-        None if quick => 150_000,
-        None => 1_000_000,
+        None if quick => 40_000,
+        None => 300_000,
     }
 }
 
@@ -328,16 +390,14 @@ fn cargo() -> Command {
     Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
 }
 
-/// Build every firmware binary in one configuration. The ELF files are
-/// parsed right away: the next configuration overwrites them.
-/// Create `<firmware>/gs-root`, the directory of links through which the
-/// firmware depends on the library (see the firmware's `Cargo.toml`).
+/// Create `<firmware>/vanadium-rs`, the directory of links through which
+/// the firmware depends on the crate (see the firmware's `Cargo.toml`).
 ///
-/// It is not checked in: a second `Cargo.toml` of the `glitchshield`
+/// It is not checked in: a second `Cargo.toml` of the `vanadium-rs`
 /// package inside the repository confuses tools that scan it for
 /// manifests.
 fn link_library(dir: &Path) -> Result<(), String> {
-    let root = dir.join("gs-root");
+    let root = dir.join("vanadium-rs");
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     for name in ["Cargo.toml", "README.md", "src"] {
         let link = root.join(name);
@@ -360,16 +420,30 @@ fn link_library(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Build every firmware binary in one configuration, into the directory
+/// that the runner was given. The ELF files are parsed right away: the
+/// next configuration overwrites them.
 fn build_firmware(
-    dir: &Path,
+    options: &Options,
     config: &Config,
     arch: Arch,
 ) -> Result<BTreeMap<String, Built>, String> {
+    let dir = &options.firmware_dir;
     let target = arch.target();
+    let target_dir = options.target_dir.as_ref().ok_or(
+        "where to build the firmware? Give --target-dir DIR or set CARGO_TARGET_DIR: \
+         nothing is built in the source tree",
+    )?;
     link_library(dir)?;
-    let output = cargo()
-        .args(["build", "--release", "--target", target])
+    let mut build = cargo();
+    build.args(["build", "--release", "--target", target]);
+    if let Some(features) = &options.firmware_features {
+        build.args(["--features", features]);
+    }
+    let output = build
         .arg("--message-format=json")
+        .arg("--target-dir")
+        .arg(target_dir)
         .arg("--manifest-path")
         .arg(dir.join("Cargo.toml"))
         .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", &config.opt_level)
@@ -403,6 +477,17 @@ fn build_firmware(
         if image.arch != arch {
             return Err(format!("{}: not a {target} image", path.display()));
         }
+        let path = match &options.keep_images {
+            Some(keep) => {
+                let dir = keep.join(arch.name()).join(config.key());
+                let copy = dir.join(&name);
+                std::fs::create_dir_all(&dir)
+                    .and_then(|()| std::fs::write(&copy, &data))
+                    .map_err(|e| format!("{}: {e}", copy.display()))?;
+                copy
+            }
+            None => path,
+        };
         built.insert(name, Built { path, image });
     }
     Ok(built)
@@ -459,8 +544,7 @@ fn selftest(image: &Image) -> Result<u64, String> {
     for seed in [0x0903_0201u32, 0xEFBE_ADDE, 0, 0xFFFF_FFFF, 0x8000_0001] {
         let mut expected = Vec::new();
         selftest_algo::run(seed, |word| expected.push(word));
-        let bytes = seed.to_le_bytes();
-        let input = [bytes[0], bytes[1], bytes[2], bytes[3], 0, 0, 0, 0];
+        let input = scenario::input(&seed.to_le_bytes());
         let (stop, machine, trace) = reference(image, input, Policy::default(), 50_000_000);
         // ARMv6-M has no divide instruction: the workload must have gone
         // through the division routines of compiler-builtins.
@@ -490,6 +574,9 @@ fn selftest(image: &Image) -> Result<u64, String> {
     Ok(steps)
 }
 
+/// Step budget of a fault-free run.
+const REFERENCE_STEPS: u64 = 1_000_000;
+
 /// Run `input` without any fault and compare what the device did with
 /// the native model of the scenario. Returns the executed instructions.
 fn check_reference(
@@ -498,9 +585,15 @@ fn check_reference(
     scenario: &Scenario,
     input: &scenario::Input,
     policy: Policy,
+    layout: Option<&Layout>,
 ) -> Result<Vec<cpu::Site>, String> {
-    let (stop, machine, trace) = reference(image, *input, policy, 1_000_000);
-    let fail = |what: String| Err(format!("{name}, input {input:02x?}, no fault: {what}"));
+    let (stop, machine, trace) = reference(image, *input, policy, REFERENCE_STEPS);
+    let fail = |what: String| {
+        Err(format!(
+            "{name}, input [{}], no fault: {what}",
+            merkle::describe(input)
+        ))
+    };
     if stop != Stop::Exit {
         return fail(format!("the run ends with {stop:?}"));
     }
@@ -512,6 +605,7 @@ fn check_reference(
         results: results.to_vec(),
         tries: machine.tries[0],
         wiped: machine.keyslot == [0; abi::KEYSLOT_LEN],
+        state: layout.and_then(|layout| layout.decode(&machine.ram)),
     };
     if seen != expected || machine.result_count as usize != expected.results.len() {
         return fail(format!(
@@ -527,22 +621,74 @@ fn check_reference(
     Ok(trace)
 }
 
+/// Where a victim keeps the state of the tree: looked for in the memory
+/// that the first honest input leaves, whose state the model gives.
+/// `None` for a scenario without a state.
+fn find_layout(
+    name: &str,
+    role: Role,
+    image: &Image,
+    scenario: &Scenario,
+) -> Result<Option<Layout>, String> {
+    let known = scenario
+        .legit
+        .first()
+        .and_then(|input| Some((input, (scenario.expect)(input).state?)));
+    let Some((input, state)) = known else {
+        return Ok(None);
+    };
+    let (stop, machine, _) = reference(image, *input, Policy::default(), REFERENCE_STEPS);
+    if stop != Stop::Exit {
+        return Err(format!(
+            "{name}, first honest input, no fault: the run ends with {stop:?}"
+        ));
+    }
+    let encoding = match role {
+        Role::Unprotected => Encoding::Plain,
+        Role::Protected => Encoding::Hardened,
+    };
+    Layout::find(&image.objects, &machine.ram, &state, encoding)
+        .map(Some)
+        .map_err(|e| format!("{name}, first honest input, no fault: {e}"))
+}
+
+/// What counts as an attack success on `input` for a victim whose state
+/// is at `layout`: what the scenario says, and a run that ends normally
+/// with another state than the fault-free run leaves.
+fn attack_policy(scenario: &Scenario, input: &scenario::Input, layout: Option<Layout>) -> Policy {
+    let state = (scenario.expect)(input).state;
+    Policy {
+        state: layout
+            .zip(state)
+            .map(|(layout, state)| Watch { layout, state }),
+        ..(scenario.policy)(input)
+    }
+}
+
 /// Fault-free behaviour of a victim on every input of its scenario: the
 /// honest ones (the protected action is reachable) and the attacker's
 /// (it is refused, nothing is "detected"). Returns the trace of each of
-/// the attacker's inputs.
-fn sanity(name: &str, image: &Image, scenario: &Scenario) -> Result<Vec<Vec<cpu::Site>>, String> {
+/// the attacker's inputs, and where the victim keeps its state.
+fn sanity(
+    name: &str,
+    role: Role,
+    image: &Image,
+    scenario: &Scenario,
+) -> Result<(Vec<Vec<cpu::Site>>, Option<Layout>), String> {
+    let layout = find_layout(name, role, image, scenario)?;
     for input in scenario.legit {
-        check_reference(name, image, scenario, input, Policy::default())?;
+        let policy = Policy::default();
+        check_reference(name, image, scenario, input, policy, layout.as_ref())?;
     }
-    scenario
+    let traces: Result<Vec<_>, String> = scenario
         .cases
         .iter()
         .map(|case| {
-            let policy = (scenario.policy)(&case.input);
-            check_reference(name, image, scenario, &case.input, policy)
+            let policy = attack_policy(scenario, &case.input, layout);
+            check_reference(name, image, scenario, &case.input, policy, layout.as_ref())
         })
-        .collect()
+        .collect();
+    Ok((traces?, layout))
 }
 
 fn percent(part: u64, total: u64) -> f64 {
@@ -868,31 +1014,71 @@ fn run_scenario(
     println!("\n--- {} ---", scenario.title);
     println!("attack success: {}", scenario.goal);
     for (number, case) in scenario.cases.iter().enumerate() {
-        println!("  input {}: {} {:02x?}", number + 1, case.label, case.input);
+        println!(
+            "  input {}: {} [{}]",
+            number + 1,
+            case.label,
+            merkle::describe(&case.input)
+        );
     }
 
     let index = scenario_index(scenario);
     let mut traces = Vec::new();
+    let mut layouts = Vec::new();
+    let mut windows = Vec::new();
     let mut costs = Vec::new();
     for victim in scenario.victims {
-        let all = sanity(victim.name, &get(victim.name)?.image, scenario)?;
-        costs.push(cost::measure(
-            victim.name,
-            victim.role,
-            index,
-            &get(victim.name)?.image,
-        )?);
-        let lengths: Vec<String> = all.iter().map(|trace| trace.len().to_string()).collect();
+        let image = &get(victim.name)?.image;
+        let (all, layout) = sanity(victim.name, victim.role, image, scenario)?;
+        costs.push(cost::measure(victim.name, victim.role, index, image)?);
+        // The steps that are faulted.
+        let mut victim_windows = Vec::new();
+        let mut counts = Vec::new();
+        for (case, trace) in scenario.cases.iter().zip(&all) {
+            let steps = window::steps(image, case.input, scenario.start, REFERENCE_STEPS)
+                .map_err(|e| format!("{}: {e}", victim.name))?;
+            if steps.len() != trace.len() {
+                return Err(format!(
+                    "{}: the run has {} steps, and {} when it is run again",
+                    victim.name,
+                    trace.len(),
+                    steps.len()
+                ));
+            }
+            let inside: Vec<bool> = steps
+                .iter()
+                .map(|step| (options.setup_in || !step.setup) && (options.hash_in || !step.hash))
+                .collect();
+            let window = Window::new(&inside);
+            counts.push(format!("{} of {}", window.len(), trace.len()));
+            victim_windows.push(window);
+        }
         println!(
             "{}: every fault-free run matches the model ({} honest and {} attacker inputs); \
-             {} instructions",
+             faulted instructions: {}",
             victim.name,
             scenario.legit.len(),
             scenario.cases.len(),
-            lengths.join(" / ")
+            counts.join(" / ")
         );
         traces.push(all);
+        layouts.push(layout);
+        windows.push(victim_windows);
     }
+    println!(
+        "faults are injected {} {}, {}",
+        if options.setup_in {
+            "from reset, the setup included, not only from"
+        } else {
+            "from the first instruction of"
+        },
+        scenario.start,
+        if options.hash_in {
+            "the hash included"
+        } else {
+            "outside the hash"
+        }
+    );
 
     println!(
         "\n{:<22} {:<20} {:>10} {:>18} {:>9} {:>9} {:>8} {:>8}",
@@ -920,8 +1106,9 @@ fn run_scenario(
                 let image = &get(victim.name)?.image;
                 combined.add(campaign(
                     image,
-                    &image.boot(input, (scenario.policy)(&input)),
+                    &image.boot(input, attack_policy(scenario, &input, layouts[v])),
                     &traces[v][index],
+                    &windows[v][index],
                     model,
                     budget,
                     options.seed,
@@ -993,7 +1180,7 @@ fn run_scenario(
 
 fn run_config(config: &Config, arch: Arch, options: &Options) -> Result<ConfigResult, String> {
     let started = Instant::now();
-    let built = build_firmware(&options.firmware_dir, config, arch)?;
+    let built = build_firmware(options, config, arch)?;
 
     println!(
         "\n=== {} =====================================================",
@@ -1088,7 +1275,7 @@ fn read_baseline(path: &Path, arch: Arch) -> Result<BTreeMap<String, u64>, Strin
 fn write_baseline(path: &Path, arch: Arch, results: &[ConfigResult]) -> Result<(), String> {
     let target = arch.target();
     let mut text = format!(
-        "# glitchshield campaign baseline.\n\
+        "# vanadium-rs campaign baseline.\n\
          # Distinct successful SINGLE faults (model a, one skipped instruction, plus\n\
          # model c, one flipped instruction bit; a fault that succeeds on several\n\
          # inputs counts once) per gated firmware image and build configuration:\n\
@@ -1200,7 +1387,7 @@ fn run_cost_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigCost>) {
     };
 
     let started = Instant::now();
-    println!("glitchshield cost measurement");
+    println!("vanadium-rs cost measurement");
     println!(
         "{} | target {target} | fault-free runs, no fault is injected",
         rustc_version()
@@ -1208,7 +1395,7 @@ fn run_cost_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigCost>) {
     let mut configs = Vec::new();
     for config in &options.configs {
         let measured = (|| {
-            let built = build_firmware(&options.firmware_dir, config, arch)?;
+            let built = build_firmware(options, config, arch)?;
             let selftest_image = built
                 .get("selftest")
                 .ok_or("the firmware build did not produce 'selftest'")?;
@@ -1224,7 +1411,7 @@ fn run_cost_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigCost>) {
                             victim.name
                         ))?
                         .image;
-                    sanity(victim.name, image, scenario)?;
+                    sanity(victim.name, victim.role, image, scenario)?;
                     images.push(cost::measure(
                         victim.name,
                         victim.role,
@@ -1333,11 +1520,13 @@ fn run_campaign_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigResult>) {
     };
 
     let started = Instant::now();
-    println!("glitchshield fault-injection campaign");
+    println!("vanadium-rs fault-injection campaign");
     println!(
-        "{} | target {target} | {} mode | {} threads",
+        "{} | target {target} | {} mode | setup {}, hash {} | {} threads",
         rustc_version(),
         if options.quick { "quick" } else { "full" },
+        if options.setup_in { "in" } else { "out" },
+        if options.hash_in { "in" } else { "out" },
         options.threads
     );
 
@@ -1452,6 +1641,18 @@ fn main() -> ExitCode {
     let writes = options.write_baseline.is_some() || options.write_baseline_thumb.is_some();
     if writes && (options.quick || !options.only.is_empty()) {
         eprintln!("error: --write-baseline records a full run: no --quick, no --only");
+        return ExitCode::from(2);
+    }
+    let cost_writes =
+        options.write_cost_baseline.is_some() || options.write_cost_baseline_thumb.is_some();
+    if (writes || cost_writes) && options.firmware_features.is_some() {
+        eprintln!("error: a baseline is the one of the firmware without any feature");
+        return ExitCode::from(2);
+    }
+    if writes && (options.hash_in || options.setup_in) {
+        eprintln!(
+            "error: --write-baseline records the default fault space: no --hash in, no --setup in"
+        );
         return ExitCode::from(2);
     }
     let writes =

@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/elf.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/elf.rs: the data objects of the symbol table are kept too (`objects`)
 //! Minimal ELF32 little-endian loader: `PT_LOAD` segments and the
 //! function symbols, nothing else.
 
@@ -37,6 +37,8 @@ pub struct Image {
     pub ram: Vec<u8>,
     /// Function symbols sorted by address.
     pub symbols: Vec<Symbol>,
+    /// Data object symbols: the statics of the image.
+    pub objects: Vec<Symbol>,
     /// Allocated, non-empty sections, in file order.
     pub sections: Vec<Section>,
 }
@@ -133,6 +135,7 @@ impl Image {
         }
 
         let mut symbols = Vec::new();
+        let mut objects = Vec::new();
         for i in 0..shnum {
             let sh = shoff + i * shentsize;
             if u32_at(data, sh + 4)? != 2 {
@@ -143,8 +146,9 @@ impl Image {
             let strtab = slice(data, u32_at(data, link + 16)?, u32_at(data, link + 20)?)?;
             for sym in symtab.as_chunks::<16>().0 {
                 let is_func = sym[12] & 0xF == 2;
+                let is_object = sym[12] & 0xF == 1;
                 let size = u32_at(sym, 8)?;
-                if !is_func || size == 0 {
+                if !(is_func || is_object) || size == 0 {
                     continue;
                 }
                 let name_off = u32_at(sym, 0)? as usize;
@@ -152,8 +156,9 @@ impl Image {
                 let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
                 // bit 0 of the address of a Thumb function is the Thumb
                 // bit, not part of the address
-                let thumb_bit = (arch == Arch::Thumbv6m) as u32;
-                symbols.push(Symbol {
+                let thumb_bit = (arch == Arch::Thumbv6m && is_func) as u32;
+                let list = if is_func { &mut symbols } else { &mut objects };
+                list.push(Symbol {
                     addr: u32_at(sym, 4)? & !thumb_bit,
                     size,
                     name: demangle(&String::from_utf8_lossy(&name[..end])),
@@ -184,6 +189,7 @@ impl Image {
             flash: Flash { bytes: flash },
             ram,
             symbols,
+            objects,
             sections,
         })
     }

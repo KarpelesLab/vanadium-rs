@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/campaign.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/campaign.rs: a campaign is given the window of steps that it faults, and the state of the tree is scored at the end of a run
 //! Fault models and the campaign driver.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use crate::abi::INPUT_LEN;
 use crate::cpu::{Arch, Fault, Goal, Machine, Policy, Site, Stop};
 use crate::elf::Image;
+use crate::window::Window;
 
 /// A fault at a given point of the run. `step` counts executed
 /// instructions from reset, so it is a point in TIME, as a glitch is.
@@ -104,22 +105,37 @@ impl Model {
         matches!(self, Model::Skip1 | Model::FlipInsn)
     }
 
-    /// Number of trials of the exhaustive campaign over `n` steps.
-    fn exhaustive_len(self, arch: Arch, trace: &[Site]) -> u64 {
-        let n = trace.len() as u64;
+    /// Number of trials of the exhaustive campaign over the steps of
+    /// `window`. A trial is in the window if the step of each of its
+    /// glitches is: both steps of model e, the first one of model b.
+    pub(crate) fn exhaustive_len(self, arch: Arch, trace: &[Site], window: &Window) -> u64 {
+        let n = trace.len();
+        let inside = || (0..n).filter(|i| window.contains(*i));
         match self {
-            Model::Skip1 => n,
-            Model::Skip2 => n.saturating_sub(1),
-            Model::FlipInsn => trace.iter().map(|s| 8 * arch.insn_len(s.raw) as u64).sum(),
-            Model::FlipReg => n * arch.reg_faults(),
-            Model::SkipPair => n.saturating_sub(2) * n.saturating_sub(1) / 2,
+            Model::Skip1 => window.len(),
+            Model::Skip2 => inside().filter(|i| i + 1 < n).count() as u64,
+            Model::FlipInsn => inside()
+                .map(|i| 8 * arch.insn_len(trace[i].raw) as u64)
+                .sum(),
+            Model::FlipReg => window.len() * arch.reg_faults(),
+            Model::SkipPair => inside().map(|i| window.from(i + 2)).sum(),
         }
     }
 
     /// All the trials whose first fault is at step `i`.
-    fn exhaustive_at(self, arch: Arch, i: usize, trace: &[Site], out: &mut Vec<Job>) {
+    pub(crate) fn exhaustive_at(
+        self,
+        arch: Arch,
+        i: usize,
+        trace: &[Site],
+        window: &Window,
+        out: &mut Vec<Job>,
+    ) {
         let n = trace.len();
         let step = i as u64;
+        if !window.contains(i) {
+            return;
+        }
         match self {
             Model::Skip1 => out.push(Job::one(step, Fault::Skip)),
             Model::Skip2 => {
@@ -147,7 +163,7 @@ impl Model {
                 }
             }
             Model::SkipPair => {
-                for j in i + 2..n {
+                for j in (i + 2..n).filter(|j| window.contains(*j)) {
                     out.push(Job::two(
                         Injection {
                             step,
@@ -163,25 +179,25 @@ impl Model {
         }
     }
 
-    /// One random trial (sampled campaigns).
-    fn random(self, arch: Arch, trace: &[Site], rng: &mut Rng) -> Job {
-        let n = trace.len() as u64;
+    /// One random trial (sampled campaigns), in `window`.
+    pub(crate) fn random(self, arch: Arch, window: &Window, rng: &mut Rng) -> Job {
+        let n = window.len();
         match self {
             Model::FlipReg if arch == Arch::Riscv32 => Job::one(
-                rng.below(n),
+                window.nth(rng.below(n)),
                 Fault::FlipReg {
                     reg: 1 + rng.below(31) as u8,
                     bit: rng.below(32) as u8,
                 },
             ),
             Model::FlipReg => {
-                let step = rng.below(n);
+                let step = window.nth(rng.below(n));
                 Job::one(step, arch.reg_fault(rng.below(arch.reg_faults())))
             }
             Model::SkipPair => {
-                // uniform over { i, j : i + 2 <= j < n }
+                // uniform over { i, j : i + 2 <= j < n }, both in the window
                 let (i, j) = loop {
-                    let (a, b) = (rng.below(n), rng.below(n));
+                    let (a, b) = (window.nth(rng.below(n)), window.nth(rng.below(n)));
                     if a + 2 <= b {
                         break (a, b);
                     }
@@ -278,6 +294,15 @@ pub fn run(
 fn end_of_run(machine: &Machine, outcome: Outcome) -> Outcome {
     if machine.policy.free_verdict && machine.verdict_was_free() {
         return Outcome::Success(Goal::FreeVerdict);
+    }
+    // The trusted state of the tree is scored when the run ended as a
+    // run without a fault does: the device goes on with what it holds.
+    // After a detection or a crash it does not go on.
+    if outcome == Outcome::NoEffect
+        && let Some(watch) = &machine.policy.state
+        && watch.changed(&machine.ram)
+    {
+        return Outcome::Success(Goal::State);
     }
     outcome
 }
@@ -423,10 +448,13 @@ pub fn reference(
 /// Run one model against one firmware, from the reset state `boot`
 /// (which carries the input and the policy). `budget` caps the number of
 /// trials: models larger than that are sampled at random.
+/// The faults are injected at the steps of `window` only.
+#[allow(clippy::too_many_arguments)]
 pub fn campaign(
     image: &Image,
     boot: &Machine,
     trace: &[Site],
+    window: &Window,
     model: Model,
     budget: u64,
     seed: u64,
@@ -438,13 +466,13 @@ pub fn campaign(
     // Sampled campaigns: draw the trials up front, bucketed by the step
     // of their first fault.
     let arch = image.arch;
-    let sampled = model.exhaustive_len(arch, trace) > budget;
+    let sampled = model.exhaustive_len(arch, trace, window) > budget;
     let mut buckets: Vec<Vec<Job>> = Vec::new();
     if sampled {
         buckets.resize(n, Vec::new());
         let mut rng = Rng::new(seed ^ (model as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         for _ in 0..budget {
-            let job = model.random(arch, trace, &mut rng);
+            let job = model.random(arch, window, &mut rng);
             buckets[job.inj[0].step as usize].push(job);
         }
     }
@@ -475,7 +503,7 @@ pub fn campaign(
                         if sampled {
                             jobs.extend_from_slice(&buckets[i]);
                         } else {
-                            model.exhaustive_at(arch, i, trace, &mut jobs);
+                            model.exhaustive_at(arch, i, trace, window, &mut jobs);
                         }
                         if jobs.is_empty() {
                             continue;

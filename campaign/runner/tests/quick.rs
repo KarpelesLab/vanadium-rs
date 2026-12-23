@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/tests/quick.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/tests/quick.rs: the firmware is built in the test's own directory; the gated image is one of this campaign; the last test (the gate sees a weakened image) is new
 //! Runs the quick campaign end to end: firmware build, simulator
 //! self-test, every fault model, and the regression gate against the
 //! recorded baseline; then the cost measurement and its gate. Needs the
@@ -11,10 +11,14 @@ use std::sync::Mutex;
 /// One campaign at a time: they share the firmware build directory.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// Where the firmware is built: in the build directory of the runner.
+const FIRMWARE_TARGET: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/firmware");
+
 fn quick(arch: &str, baseline: &str) -> (bool, String, String) {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let output = Command::new(env!("CARGO_BIN_EXE_glitchshield-campaign"))
+    let output = Command::new(env!("CARGO_BIN_EXE_vanadium-campaign"))
         .args(["--quick", "--no-symbolize", "--arch", arch])
+        .args(["--target-dir", FIRMWARE_TARGET])
         .args(["--baseline", baseline])
         .output()
         .expect("cannot run the campaign");
@@ -52,8 +56,9 @@ fn quick_campaign_thumbv6m_does_not_regress() {
 /// `--cost --quick` for one architecture: exit status, stdout, stderr.
 fn cost(arch: &str, baseline: &str) -> (Option<i32>, String, String) {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let output = Command::new(env!("CARGO_BIN_EXE_glitchshield-campaign"))
+    let output = Command::new(env!("CARGO_BIN_EXE_vanadium-campaign"))
         .args(["--cost", "--quick", "--arch", arch])
+        .args(["--target-dir", FIRMWARE_TARGET])
         .args(["--cost-baseline", baseline])
         .output()
         .expect("cannot run the cost measurement");
@@ -101,12 +106,12 @@ fn cost_gate_fails_on_a_regression() {
     // 10 % fewer instructions recorded for one image in one configuration
     let line = recorded
         .lines()
-        .find(|line| line.starts_with("pin_protected s insns = "))
-        .expect("a line for pin_protected s insns");
+        .find(|line| line.starts_with("verify_protected s insns = "))
+        .expect("a line for verify_protected s insns");
     let value: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
     let cheaper = recorded.replace(
         line,
-        &format!("pin_protected s insns = {}", value - value / 10),
+        &format!("verify_protected s insns = {}", value - value / 10),
     );
     let path = dir.join("cost-baseline-cheaper.txt");
     std::fs::write(&path, cheaper).unwrap();
@@ -118,7 +123,7 @@ fn cost_gate_fails_on_a_regression() {
     // a recorded cost that is higher is an improvement: a notice, no failure
     let dearer = recorded.replace(
         line,
-        &format!("pin_protected s insns = {}", value + value / 10),
+        &format!("verify_protected s insns = {}", value + value / 10),
     );
     let path = dir.join("cost-baseline-dearer.txt");
     std::fs::write(&path, dearer).unwrap();
@@ -131,4 +136,39 @@ fn cost_gate_fails_on_a_regression() {
     let (status, _, stderr) = cost("riscv32", COST_BASELINE_THUMB);
     assert_eq!(status, Some(2), "{stderr}");
     assert!(stderr.contains("measured for thumbv6m-none-eabi"));
+}
+
+/// The fault gate must fail on a regression too: the firmware built with
+/// its `weakened` feature has a caller that takes the answer of the tree
+/// as a `bool`, and that is a single-fault success more than the
+/// baseline has.
+#[test]
+fn gate_fails_on_a_weakened_image() {
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |features: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_vanadium-campaign"))
+            .args(["--quick", "--no-symbolize", "--only", "verify"])
+            .args(["--target-dir", FIRMWARE_TARGET])
+            .args(features)
+            .args([
+                "--baseline",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../baseline.txt"),
+            ])
+            .output()
+            .expect("cannot run the campaign");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (status, stdout, stderr) = run(&["--firmware-features", "weakened"]);
+    assert_eq!(status, Some(1), "{stdout}\n{stderr}");
+    assert!(stdout.contains("GATE: FAIL"));
+    let failed: Vec<&str> = stdout.lines().filter(|l| l.ends_with("   FAIL")).collect();
+    assert!(!failed.is_empty(), "{stdout}");
+    assert!(
+        failed.iter().all(|l| l.contains("verify_protected ")),
+        "only the weakened image fails: {failed:?}"
+    );
 }

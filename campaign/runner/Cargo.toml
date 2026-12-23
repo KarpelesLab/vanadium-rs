@@ -1,0 +1,23 @@
+[package]
+name = "vanadium-campaign"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Fault-injection campaign for vanadium-rs: RV32IMC and ARMv6-M Thumb simulators, fault models, scenarios"
+
+# A project of its own, like the firmware crate. No dependencies.
+[workspace]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+debug = false
+
+# The simulator is the hot loop even when the tests run it.
+[profile.dev]
+opt-level = 2
+
+[profile.test]
+opt-level = 2

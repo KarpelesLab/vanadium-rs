@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cpu.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cpu.rs: the goal `State` and the field `state` of the policy are added; the first action is named after what it is here
 //! The simulated device and the RV32IMC interpreter, with fault hooks.
 //!
 //! The machine is the simulated device described in the firmware's
@@ -8,6 +8,7 @@
 //! is in `thumb.rs`.
 
 use crate::abi::*;
+use crate::state::Watch;
 use crate::thumb;
 
 /// Instruction set of an image, and of the core that runs it.
@@ -426,13 +427,16 @@ pub enum Goal {
     /// The "wrong PIN" verdict was given although, when the run ended,
     /// the stored try counter was intact and not below its initial value.
     FreeVerdict,
+    /// The run ended normally with a valid trusted state of the tree that
+    /// is not the expected one.
+    State,
 }
 
 impl Goal {
     /// Short description for the report.
     pub fn label(self) -> &'static str {
         match self {
-            Goal::Action(0) => "unlock",
+            Goal::Action(0) => "request accepted",
             Goal::Action(1) => "action PING",
             Goal::Action(2) => "session opened",
             Goal::Action(3) => "secret exported",
@@ -443,6 +447,7 @@ impl Goal {
             Goal::Result => "forbidden result published",
             Goal::NotWiped => "\"wiped\" signalled, key slot not wiped",
             Goal::FreeVerdict => "verdict without a counted attempt",
+            Goal::State => "trusted state changed",
         }
     }
 }
@@ -474,6 +479,9 @@ pub struct Policy {
     pub oob_value: Option<u8>,
     /// Score [`Goal::FreeVerdict`] at the end of the run.
     pub free_verdict: bool,
+    /// Score [`Goal::State`] at the end of the run: the state that the
+    /// tree must be left in, and where it is.
+    pub state: Option<Watch>,
 }
 
 /// Capacity of [`Policy::bad_results`].
@@ -485,6 +493,8 @@ pub const KEYSLOT_RESET: [u8; KEYSLOT_LEN] = [0xA5, 0x3C, 0x96, 0xC3, 0x5A, 0x69
 
 impl Policy {
     /// Forbid the result words in `words`.
+    // No scenario publishes a result yet: kept with the device.
+    #[allow(dead_code)]
     pub fn with_bad_results(mut self, words: &[u32]) -> Self {
         self.bad_results[..words.len()].copy_from_slice(words);
         self.bad_count = words.len() as u8;

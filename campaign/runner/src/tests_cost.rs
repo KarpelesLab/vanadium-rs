@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests_cost.rs: unchanged
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/tests_cost.rs: the image has data objects; the gated image is one of this campaign
 //! The cost profiler on small hand-assembled programs whose stack depth,
 //! call tree and instruction counts are known by construction, for both
 //! instruction sets; the Cortex-M0 cycle table; the tolerance of the gate.
@@ -34,6 +34,7 @@ fn image(arch: Arch, code: &[u8], symbols: &[(&str, u32, u32)]) -> Image {
                 name: name.to_string(),
             })
             .collect(),
+        objects: Vec::new(),
         sections: Vec::new(),
     }
 }
@@ -403,7 +404,7 @@ fn measured(text: u32, stack: u32, insns: u64) -> Vec<ConfigCost> {
     vec![ConfigCost {
         config: Config::parse("s").unwrap(),
         images: vec![ImageCost {
-            name: "pin_protected",
+            name: "verify_protected",
             role: Role::Protected,
             scenario: 0,
             text,
@@ -428,10 +429,10 @@ fn measured(text: u32, stack: u32, insns: u64) -> Vec<ConfigCost> {
 #[test]
 fn gate_against_a_baseline() {
     let baseline: BTreeMap<String, u64> = [
-        ("pin_protected s text", 1000),
-        ("pin_protected s ram", 0),
-        ("pin_protected s stack", 64),
-        ("pin_protected s insns", 500),
+        ("verify_protected s text", 1000),
+        ("verify_protected s ram", 0),
+        ("verify_protected s stack", 64),
+        ("verify_protected s insns", 500),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value))
@@ -449,7 +450,7 @@ fn gate_against_a_baseline() {
     assert!(!gate(arch, &measured(1000, 64, 511), &baseline));
     // a metric without a line fails: the baseline must be refreshed
     let mut partial = baseline.clone();
-    partial.remove("pin_protected s stack");
+    partial.remove("verify_protected s stack");
     assert!(!gate(arch, &measured(1000, 64, 500), &partial));
     // on Thumb the cycles are gated too, and have no line here
     assert!(!gate(Arch::Thumbv6m, &measured(1000, 64, 500), &baseline));
