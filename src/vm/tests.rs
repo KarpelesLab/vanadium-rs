@@ -1143,3 +1143,15 @@ fn a_vm_is_printed_without_its_content() {
     assert_eq!(format!("{:?}", world.vm), "Vm { .. }");
     assert_eq!(format!("{:?}", world.vm.machine), "Paged { .. }");
 }
+
+/// The sizes that the documentation of the module gives.
+#[test]
+fn a_vm_is_as_large_as_documented() {
+    use core::mem::size_of;
+
+    assert_eq!(size_of::<Vm<()>>(), 5064);
+    assert_eq!(size_of::<Vm<(), 1, 1, 1>>(), 2616);
+    assert_eq!(size_of::<Pager>(), 4888);
+    assert_eq!(size_of::<Cpu>(), 132);
+    assert_eq!(size_of::<Halt>(), 24);
+}

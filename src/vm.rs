@@ -194,6 +194,22 @@
 //!
 //! Nothing that the guest executes and nothing that the host answers
 //! leads to a panic.
+//!
+//! # Memory
+//!
+//! A `Vm` with 4 slots in each cache is 5064 bytes beside its platform,
+//! on a device as on a 64-bit host: the pager (4888), the processor
+//! (132), the halt state (24) and what the machine adds, 9 bytes and
+//! their padding. With one slot in each cache it is 2616 bytes.
+//!
+//! A VM that is made at run time is made on the stack and moved, which
+//! costs more than its size once. [`Vm::new`] is `const`: a `static` is
+//! made where it stays.
+//!
+//! A run needs little stack beside that of the functions of the platform,
+//! and none that depends on the guest: there is no recursion, and the
+//! buffers of the system calls are those of the [pager](crate::pager#memory),
+//! of which the largest is the reply to a receive, 1349 bytes.
 
 use core::fmt;
 
