@@ -5,19 +5,19 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0, 3 and 4 are done; 1 and 6 are in progress.**
+Status: **milestones 0, 1, 3 and 4 are done; 2, 6 and 8 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
 | 0 | [Scaffold](#0-scaffold) | done |
-| 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | in progress |
-| 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | not started |
+| 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | done |
+| 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | in progress |
 | 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
 | 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
 | 5 | [Streaming VM](#5-streaming-vm) | not started |
 | 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | in progress |
 | 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | not started |
-| 8 | [Fault-injection evidence](#8-fault-injection-evidence) | not started |
+| 8 | [Fault-injection evidence](#8-fault-injection-evidence) | in progress |
 | 9 | [Towards 0.1](#9-towards-01) | not started |
 
 Milestones 1, 3 and 4 do not depend on each other. 2 needs 1; 5 needs 2,
@@ -156,30 +156,38 @@ Done in 0.0.0.
 
 ## 1. RV32IMC interpreter
 
-Port of `cpu.c` and `rv_cpu.h`. No hardening, no streaming.
+Port of `cpu.c` and `rv_cpu.h`. No hardening, no streaming. Done: `cpu`.
 
-- [ ] `Cpu`: program counter and 32 registers, `x0` wired to zero.
-- [ ] Decoder to an `Op` enum. Upstream reads fields through C bitfield
+- [x] `Cpu`: program counter and 32 registers, `x0` wired to zero.
+- [x] Decoder to an `Op` enum. Upstream reads fields through C bitfield
       unions; here they are shifts and masks, with one function per
-      immediate format.
-- [ ] Execute: RV32I, M (with the specified results for division by zero
+      immediate format, written from the encoding tables of the
+      specification.
+- [x] Execute: RV32I, M (with the specified results for division by zero
       and for `i32::MIN / -1`), and the C subset upstream supports.
-- [ ] The memory bus as a trait (`fetch`, `load`, `store`, each fallible),
-      and the syscall hook as a trait. Milestones 2 and 5 implement them.
-- [ ] A flat `[u8]` bus for tests.
+- [x] The machine around the CPU as one trait, `Bus`: `load`, `store`
+      and `ecall`, each fallible. The caller fetches, and
+      `instruction_size` tells it how much.
+- [x] A flat `[u8]` bus for tests.
 
-Done when:
+Verified:
 
-- the official `riscv-tests` `rv32ui`, `rv32um` and `rv32uc` suites pass.
-  The binaries are built once from a pinned commit and checked in as test
-  data, so CI needs no RISC-V toolchain;
-- a differential test runs random and enumerated instructions through
-  this decoder and through upstream's `cpu.c`, compiled as a test-only
-  oracle, and compares the resulting CPU state. Upstream notes that its
-  own `c.lw`, `c.sw`, `c.lwsp` and `c.swsp` tests do not pass in its test
-  VM: find out whether that is the VM or the instruction;
-- the decoder is fuzzed: any 32-bit word decodes or is refused, without a
-  panic.
+- the official `riscv-tests` `rv32ui`, `rv32um` and `rv32uc` suites pass:
+  50 images, checked in under `testdata/riscv-tests/` with the pinned
+  commit and the build commands, so CI needs no RISC-V toolchain. The two
+  `fence` tests are run too, and must stop the guest, as upstream;
+- a differential test replays 34 441 cases through this interpreter and
+  compares the program counter, the registers, the outcome and the bus
+  accesses with those of upstream's `cpu.c`, built unmodified as an
+  oracle by `tools/cpu-oracle/`. The same comparison was run once on
+  98 million cases: every 16-bit encoding, and 90 million random words;
+- no input panics: every 16-bit encoding and 2 million random words in a
+  unit test, 18 million runs of the fuzz target in `fuzz/`, and no panic
+  symbol in the bare-metal objects.
+
+Upstream's note that its `c.lw`, `c.sw`, `c.lwsp` and `c.swsp` tests do
+not pass is about its test VM, which refuses stores to the section where
+that suite keeps its data. The instructions are right.
 
 ## 2. Hardened perimeter on flat memory
 
@@ -392,7 +400,16 @@ published, and both are gated.
    is left, any other byte is right. It is the same proof either way;
    refusing the other bytes would buy one spelling per proof and nothing
    else.
-4. **Crate layout: a workspace.** The published crate is the device
+4. **`c.jr` and `c.jalr` clear bit 0 of their target**, as the `jalr`
+   they stand for does. Upstream keeps the bit, and the guest then stops
+   on the fetch at an odd address. This is the one place where the
+   interpreter does not compute what upstream computes.
+5. **Reserved compressed encodings that upstream executes are executed
+   the same way**: bit 12 of `c.sub`, `c.xor`, `c.or` and `c.and` is
+   ignored, a compressed shift by 32 or more shifts by the low 5 bits,
+   `c.addi16sp` with a zero immediate runs. Refusing them is a change of
+   the guest ABI, to take or leave as a whole.
+6. **Crate layout: a workspace.** The published crate is the device
    side, `no_std`, with `glitchshield` as its only dependency. The
    reference platform, the packager and the page server are in `host/`,
    with `std` and `purecrypto`. The unit tests of the core have their own
