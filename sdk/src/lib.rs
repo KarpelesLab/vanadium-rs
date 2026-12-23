@@ -11,8 +11,12 @@
 //! `vanadium.ld`, and a panic handler, which stops the guest with the
 //! exit code [`PANIC_EXIT_CODE`].
 //!
+//! The system calls of the machine are safe functions: [`debug`],
+//! [`exit`], [`send`], [`recv`], and the two demonstration calls,
+//! [`host_add`] and [`reverse`].
+//!
 //! On a target that is not the guest, the crate compiles, without entry
-//! point nor panic handler, and [`exit`] panics.
+//! point nor panic handler, and every system call panics.
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -26,7 +30,10 @@ mod arch;
 
 mod calls;
 
-pub use calls::exit;
+pub use calls::{
+    DEBUG_MAX_SIZE, DebugWriter, IO_MAX_SIZE, SEND_MAX_SIZE, debug, exit, host_add, recv,
+    recv_exact, reverse, send,
+};
 
 /// The numbers of the system calls: upstream's `api/ecall-nr.h`.
 pub mod nr {

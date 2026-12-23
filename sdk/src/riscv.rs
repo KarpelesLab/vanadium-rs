@@ -2,8 +2,8 @@
 // Rust port of ph-vanadium by ZKNox (see NOTICE).
 // SPDX-License-Identifier: Apache-2.0
 
-//! The guest side of the machine: the entry point, the exit call and the
-//! panic handler. Compiled for the guest only.
+//! The guest side of the machine: the entry point, the `ecall` instruction
+//! and the panic handler. Compiled for the guest only.
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
@@ -39,6 +39,37 @@ global_asm!(
     ".popsection",
     exit = const nr::EXIT,
 );
+
+/// Executes the system call `nr` with the arguments `a0` to `a2`, and
+/// returns what the machine left in `a0`.
+///
+/// # Safety
+///
+/// The machine reads and writes guest memory as the call `nr` says, at the
+/// addresses and for the sizes given in the arguments: what it reads must
+/// be readable, what it writes must be writable and not borrowed by anyone
+/// else, for the duration of the call.
+#[inline]
+pub(crate) unsafe fn ecall(nr: u32, a0: usize, a1: usize, a2: usize) -> usize {
+    let result;
+    // SAFETY: `ecall` hands control to the machine, which serves the call
+    // and resumes after the instruction. The number is in `t0`, the
+    // arguments are in `a0` to `a2` and the result is in `a0`. The four
+    // registers are declared as changed by the call: a machine may write
+    // more than the result. The call uses no stack of the guest. What it
+    // does to guest memory is the caller's to answer for.
+    unsafe {
+        asm!(
+            "ecall",
+            inlateout("t0") nr => _,
+            inlateout("a0") a0 => result,
+            inlateout("a1") a1 => _,
+            inlateout("a2") a2 => _,
+            options(nostack),
+        );
+    }
+    result
+}
 
 /// Stops the guest with the exit code `code`.
 #[inline]
