@@ -1,0 +1,392 @@
+# Roadmap
+
+vanadium-rs is a Rust port of
+[ph-vanadium](https://github.com/ZKNoxHQ/ph-vanadium), followed at commit
+`dad78ec` (2026-08-09). This file says what is to be ported, in which
+order, and what "done" means for each step.
+
+Status: **milestone 0 is done, nothing else is started.**
+
+| # | Milestone | State |
+|---|---|---|
+| 0 | [Scaffold](#0-scaffold) | done |
+| 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | not started |
+| 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | not started |
+| 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | not started |
+| 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | not started |
+| 5 | [Streaming VM](#5-streaming-vm) | not started |
+| 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | not started |
+| 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | not started |
+| 8 | [Fault-injection evidence](#8-fault-injection-evidence) | not started |
+| 9 | [Towards 0.1](#9-towards-01) | not started |
+
+Milestones 1, 3 and 4 do not depend on each other. 2 needs 1; 5 needs 2,
+3 and 4; 6 needs 5; 7 needs 6. The campaign of milestone 8 can start on
+the flat-memory perimeter as soon as 2 is done, and extends to the
+streaming VM after 6.
+
+Versions are cut by release-plz from what lands on `master`; the roadmap
+does not assign one to each milestone. 0.1.0 is the first version that
+runs a signed application end to end (milestone 9).
+
+## What upstream contains
+
+Line counts include headers and are rounded.
+
+| Upstream | Lines | What it is | Here |
+|---|---|---|---|
+| `glitchshield/` | 1 100 | the countermeasure library | already ported: the [`glitchshield`](https://crates.io/crates/glitchshield) crate |
+| `vm/src/cpu.c`, `rv_cpu.h` | 1 100 | RV32IMC decode and execute | milestone 1 |
+| `vm/src/ecall_dispatcher.c`, `ecall_*.c` | 350 | syscall boundary and the syscalls | milestones 2 and 7 |
+| `vm/tests/hardening/` | 1 700 | flat-memory harness, plain and protected, and its fault campaign | milestones 2 and 8 |
+| `vm/src/platform.h` | 120 | the platform abstraction | milestone 3 |
+| `vm/src/merkle.c` | 300 | trusted state of the anti-replay tree | milestone 4 |
+| `vm/src/memory.c`, `stream.c`, `keys.c` | 1 500 | page cache, streaming protocol, keys, run loop | milestone 5 |
+| `vm/platforms/std/` | 1 400 | portable crypto, test keystore, HSM and host simulator | milestone 6 |
+| `vm/tests/streaming/` | 500 | end-to-end and tamper tests | milestone 6 |
+| `vm/thirdparty/sha3/` | 650 | Keccak, for the syscall | milestone 7, not ported as such |
+| `mini-c-sdk/` | 400 | guest-side C SDK | milestone 7 |
+| `vm/tests/vm.c`, `vm_int.c` | 1 000 | ELF runners for `riscv-tests` | milestone 1, as tests |
+| `vm/platforms/ks3/` | 10 | allocator shim for Keystone 3 | not needed: the port does not allocate |
+
+## Rules of the port
+
+1. **Same machine.** The guest ABI and the host protocol are upstream's,
+   byte for byte ([Compatibility surface](#compatibility-surface)). An
+   application built with upstream's SDK and a host written for upstream
+   must work with this port. Where the port deliberately differs, the
+   difference is listed in [Decisions to take](#decisions-to-take) first.
+2. **No global state.** Upstream keeps the application, the page caches,
+   the Merkle context and the transport buffer in statics. Here they are
+   fields of one value that the embedder owns, so that tests run in
+   parallel and a host can simulate several devices.
+3. **`no_std`, no allocation.** Cache sizes are const generics. The budget
+   is upstream's: about 10 KB of RAM. With upstream's defaults the page
+   caches take 3 168 bytes (12 pages of 264 bytes) and the transport
+   buffer 1 349.
+4. **No `unsafe`.** The crate is `#![forbid(unsafe_code)]`. Upstream
+   reaches guest memory through pointers into the page cache; here the
+   accessors take the page by index and copy out or borrow.
+5. **Memory safety is not fault resistance.** A bounds check that the
+   compiler inserted is one compare, and a glitch skips it as easily as
+   the one a C programmer wrote. Every index that upstream re-validates
+   under `GS_IF` is re-validated here too, in the hardened domain.
+6. **No panic in the core.** A panic on a device is a reset the attacker
+   chose the moment of. Arithmetic on guest or host values is wrapping or
+   checked, slices are indexed after a check that returns an error, and
+   milestone 8 checks that no panic path is linked in a bare-metal build.
+7. **Selective hardening, as upstream.** The perimeter is hardened: memory
+   mapper, syscall dispatch, page verification, halt state, final verdict.
+   Decode, ALU, registers and the program counter stay plain: a fault
+   there only changes what the untrusted guest computes.
+8. **Explicit little-endian wire format.** Upstream casts packed structs,
+   which is correct on little-endian hosts only and is listed as a
+   residual risk in its own documentation. Here every message is
+   serialized field by field.
+9. **A hardening is kept if it is measured.** As in `glitchshield`: a
+   check that closes nothing in the campaign of milestone 8, or closes
+   little for a high cost, is removed.
+
+## From the C library to the crate
+
+Upstream's VM uses parts of the C GlitchShield that the Rust crate
+dropped after measuring them (call stack, armed tokens). The intended
+translation, to be confirmed by milestone 8:
+
+| Upstream | Here |
+|---|---|
+| `gs_bool`, `GS_TRUE`, `GS_FALSE` | `GsBool` |
+| `GS_IF (plain condition)` | `gs_if!` takes a `GsBool` only: the compared values are `SecU32` and the comparison is `eq` / `lt` / `le` / `in_range` |
+| `gs_u32`, and the pairs `cause`/`cause2`, `exit_code`/`exit_code2` | `SecU32` |
+| `GS_ENUM_n` halt causes | `gs_enum!` and `SecState`, with checked transitions (running → halted, never back) |
+| `gs_ct_memcmp` | `ct::eq`, or `SecBytes::eq_bytes` when one side is stored |
+| root hash and its shadow copy | `SecBytes<32>` |
+| last entry and its shadow copy | two `SecU32` (address, counter): it is hashed, so it must be readable |
+| `gs_step` | `StepCounter` |
+| `GS_FUNC_ENTER` / `GS_FUNC_EXIT`, `gs_call_assert_ran` | a `FlowSig` passed down the operation, each callee recording its step |
+| `gs_arm` / `gs_disarm_verify` around `accept_page` and the syscall trampoline | `FlowSig::grant` for each verification, and the guarded action takes a word it needs from `FlowSig::unseal` |
+| `gs_flowsig_suspend` / `resume` around a syscall handler | not needed: the signature is a local value, not global state |
+| `gs_set_glitch_handler` | `set_glitch_handler`, or the `link-handler` feature of `glitchshield`, enabled by the application |
+
+If a pattern has no good translation, the missing piece is added to
+`glitchshield`, not reimplemented here.
+
+## Compatibility surface
+
+What must not change without a decision recorded below.
+
+**Guest ABI.** RV32IMC, no A, F or D. `ecall` takes the number in `t0`,
+arguments in `a0`–`a2`, result in `a0`. Numbers: 1 debug, 2 exit, 10–12
+keccak256 init / update / final, 20 send, 21 receive, 30 and 31 the two
+demonstration calls. `ebreak`, `fence` and an unknown instruction stop
+the guest.
+
+**Memory.** Pages of 256 bytes. Three sections, in this order in the
+manifest: code (read-only), stack, data (which contains the heap). A load
+or a store that crosses a page boundary is refused.
+
+**Host protocol.** Requests start with a little-endian 16-bit command.
+
+| Command | Request | Response |
+|---|---|---|
+| `0x6101` request page | address (6 bytes in all) | data, counter, MAC (292 bytes); for a writeable page, a count byte and that many 33-byte proof nodes, at most 32 |
+| `0x6201` commit page | address, counter, ciphertext, MAC (298 bytes) | count byte and proof nodes |
+| `0x6301` send buffer | 32-bit size, then at most 512 bytes | empty |
+| `0x6401` receive buffer | 16-bit maximum size | raw bytes |
+| `0x6501` exit | 32-bit code | empty |
+| `0x6601` fatal | | empty |
+| `0x6701` request manifest | | the manifest (160 bytes) |
+
+**Cryptography.** Page MAC: HMAC-SHA256 over `data ‖ address ‖ counter`,
+with the static key when the counter is 0 and the dynamic key otherwise.
+Static key: `SHA256(device seed ‖ app hash)`. Dynamic keys: random at each
+launch. Page encryption: AES-256-CBC, IV `address ‖ counter ‖ 0^8`.
+Anti-replay tree: RFC 6962 over the 8-byte entries `address ‖ counter`.
+
+## 0. Scaffold
+
+Done in 0.0.0.
+
+- [x] Crate `vanadium-rs`, Rust 1.95, edition 2024, Apache-2.0, `NOTICE`.
+- [x] CI: test and lint on Linux, Windows and macOS; check of the
+      published archive; bare-metal builds (`thumbv6m`, `thumbv7em`,
+      `riscv32imc`, `wasm32`); MSRV; documentation with warnings denied.
+- [x] release-plz: release PR, tag, GitHub release, crates.io.
+- [x] This roadmap.
+
+## 1. RV32IMC interpreter
+
+Port of `cpu.c` and `rv_cpu.h`. No hardening, no streaming.
+
+- [ ] `Cpu`: program counter and 32 registers, `x0` wired to zero.
+- [ ] Decoder to an `Op` enum. Upstream reads fields through C bitfield
+      unions; here they are shifts and masks, with one function per
+      immediate format.
+- [ ] Execute: RV32I, M (with the specified results for division by zero
+      and for `i32::MIN / -1`), and the C subset upstream supports.
+- [ ] The memory bus as a trait (`fetch`, `load`, `store`, each fallible),
+      and the syscall hook as a trait. Milestones 2 and 5 implement them.
+- [ ] A flat `[u8]` bus for tests.
+
+Done when:
+
+- the official `riscv-tests` `rv32ui`, `rv32um` and `rv32uc` suites pass.
+  The binaries are built once from a pinned commit and checked in as test
+  data, so CI needs no RISC-V toolchain;
+- a differential test runs random and enumerated instructions through
+  this decoder and through upstream's `cpu.c`, compiled as a test-only
+  oracle, and compares the resulting CPU state. Upstream notes that its
+  own `c.lw`, `c.sw`, `c.lwsp` and `c.swsp` tests do not pass in its test
+  VM: find out whether that is the VM or the instruction;
+- the decoder is fuzzed: any 32-bit word decodes or is refused, without a
+  panic.
+
+## 2. Hardened perimeter on flat memory
+
+Port of `vm/tests/hardening/` (`mapper_protected.c`, `vanadium_vm.h`) and
+of the dispatcher of `ecall_dispatcher.c`: the whole security perimeter,
+on sections of host memory instead of streamed pages. This is where the
+`glitchshield` dependency comes in, and where the translation table above
+meets real code.
+
+- [ ] Section mapper: the bounds check is the security decision, computed
+      in the hardened domain, overflow-safe; check and access in the same
+      block; on refusal, no access.
+- [ ] Syscall dispatch: a plain table scan finds the slot, a hardened
+      comparison authorizes it, and the handler is only reachable with
+      what the authorization produced. An unknown number is a trap.
+- [ ] Halt state: latched, with distant encodings for the causes, and no
+      transition back to running.
+- [ ] Run loop: one cheap test of the halt state per instruction, one
+      hardened verdict per run. Fuel limit.
+- [ ] The two demonstration syscalls (30, 31) and send / receive over a
+      host buffer, as in the harness.
+
+Done when the 11 baseline scenarios of `test_vanadium.c` give upstream's
+results, using upstream's hand-assembled programs (`test_programs.h`):
+arithmetic and exit 142, reverse, receive, out-of-bounds store and load,
+write to code, unregistered syscall, syscall buffer past the data section,
+illegal instruction, `ebreak`, fuel exhaustion.
+
+## 3. Platform trait and wire format
+
+Port of `platform.h`.
+
+- [ ] `Platform` trait: SHA-256 and HMAC-SHA256 over a list of segments,
+      AES-256-CBC in place, random bytes, device seed, manifest signature
+      verification, one synchronous exchange with the host.
+- [ ] Results of the two verifications (`manifest_verify`, and the MAC
+      comparison built on the HMAC) are `GsBool`, not `bool`: upstream
+      takes a `bool` from the platform and hardens the branch after it.
+- [ ] Key material is wiped on drop and on a detected glitch.
+- [ ] Manifest and every message of the protocol: types, parsing from and
+      serialization to bytes, little-endian, with exact length checks.
+
+Done when every message round-trips, and parses byte-identically to what
+upstream's C structs produce on a little-endian host (vectors generated
+once from the C code and checked in).
+
+## 4. Merkle anti-replay tree
+
+Port of `merkle.c`.
+
+- [ ] Trusted state: root, size, last entry, integrity-protected.
+- [ ] `verify_proof`, `insert`, `update`, returning `GsBool`.
+- [ ] Refusal of a proof longer than 32 nodes and of a tree size that
+      would overflow.
+
+Done when:
+
+- a host-side reference tree (test code, with allocation) and the trusted
+  state agree on the root after random sequences of inserts and updates,
+  and every proof the reference produces is accepted;
+- a proof for a stale counter, a proof with one flipped bit, a proof with
+  a node moved from left to right, and a proof of the wrong length are
+  each refused;
+- the roots match upstream's for the same sequence (vectors from the C
+  code).
+
+## 5. Streaming VM
+
+Port of `memory.c`, `stream.c` and `keys.c`: the machine itself.
+
+- [ ] Keys: static key from the device seed and the app hash, dynamic keys
+      from the platform's random source; refusal to run without a seed.
+- [ ] Application start: fetch the manifest, verify its signature, check
+      its sections (alignment, order, `bss` inside data), derive keys,
+      set up the caches and the tree, latch "initialized" last.
+- [ ] Page cache: three caches (code, stack, data), sorted, binary search,
+      eviction. Plain find, hardened authorize: the index that the search
+      returns is re-validated before it is used.
+- [ ] Section classification and the read-only rule, hardened.
+- [ ] Page request: MAC, then for a read-only page the counter must be 0,
+      for a writeable page the Merkle proof; only then decryption; only
+      then the cache slot is written. Nothing from the host reaches a
+      cache slot before every check has passed.
+- [ ] Page commit: refusal for a read-only address, hardened counter
+      increment with refusal at wrap, encrypt, MAC, exchange, tree update,
+      and only then the new counter is stored.
+- [ ] Heap and stack growth: zero pages are created and committed on
+      first touch.
+- [ ] Guest memory access for the CPU (sizes 1, 2 and 4 only) and for
+      syscall buffers, page by page.
+- [ ] Send, receive and exit over the transport. A reply to "receive" is
+      clamped to the size the guest asked for.
+- [ ] Instruction fetch, including a 32-bit instruction that straddles two
+      pages.
+- [ ] Run loop and hardened verdict, from milestone 2.
+
+Done when the tests of milestone 6 pass; this milestone has no test of its
+own beyond unit tests of the cache.
+
+## 6. Reference platform and host simulator
+
+Port of `vm/platforms/std/` and `vm/tests/streaming/`. Behind a cargo
+feature or in a separate crate of the workspace, never in a default
+`no_std` build.
+
+- [ ] Reference `Platform` for hosted targets. Upstream ships its own
+      portable SHA-256, HMAC and AES, documented as not constant-time;
+      the port takes them from
+      [`purecrypto`](https://crates.io/crates/purecrypto), which is.
+- [ ] HSM role: build an application package from code and data (page
+      MACs, initial tree, manifest) and sign it.
+- [ ] Host role: serve the manifest and pages, store commits, maintain the
+      tree, answer proofs, collect what the guest sends, feed what it
+      receives. With a tamper hook that can rewrite any response.
+- [ ] A test keystore, clearly marked as such.
+
+Done when:
+
+- upstream's 100 KiB allocation application (`alloc_app.h`) runs to exit
+  code 0 with the same traffic as upstream: 403 page requests and 1 198
+  commits, checksum equal on both sides;
+- one flipped bit in a served page is refused by the MAC, and a genuine
+  but stale page with an honest proof is refused by the tree; in both
+  cases the guest is contained and no exit reaches the host;
+- the Rust VM runs against upstream's C host simulator and upstream's C
+  VM runs against the Rust host, in a test-only tool that builds
+  upstream's C code. This is the test of rule 1.
+
+## 7. Syscalls and guest SDK
+
+- [ ] `debug`, behind a feature, with its size check hardened.
+- [ ] `keccak256` init / update / final. The hash context lives in guest
+      memory between calls, in the layout of upstream's `sha3_ctx_t`
+      (25 state words, 24 buffer words, `rest`, `block_size`), and
+      crosses the boundary at every call: each field is validated before
+      it is used, and a context that is not one this VM could have
+      written is refused. The update loop is counted.
+- [ ] A way for the embedder to register its own syscalls without forking
+      the dispatcher.
+- [ ] Guest SDK in Rust for `riscv32imc-unknown-none-elf`: entry point,
+      syscall wrappers, panic handler. Port of `mini-c-sdk`, in its own
+      crate.
+- [ ] Packaging tool: ELF to application package, replacing
+      `convertElf.py` and the build half of the HSM simulator.
+
+Done when a guest written in Rust with the SDK, and one written in C with
+upstream's SDK, both hash a message with the syscall and send the digest
+to the host, and the digest is right.
+
+## 8. Fault-injection evidence
+
+In the manner of `glitchshield`'s `campaign/` and `asm-check/`: the VM
+compiled for a real target, run in a simulator, faulted at every step.
+
+- [ ] Firmware images of the VM for `riscv32imc` and `thumbv6m`, running
+      upstream's attack programs, each in a plain and a protected build.
+- [ ] Fault models: instruction skip, instruction bit flip, register bit
+      flip, two skips. Upstream's campaign instruments C statements; this
+      one faults the compiled code.
+- [ ] Classification, as upstream: attack success (host memory read or
+      written, verdict turned into a clean exit, exit code changed, forged
+      or replayed page accepted), detected, no effect.
+- [ ] Structural checks on the assembly: hardened decisions are not folded
+      into one branch, no panic path is linked.
+- [ ] Baselines for single-fault successes and for cost (flash, stack,
+      executed instructions), gated in CI.
+
+Done when the residual single faults of the protected build are listed
+with the source line responsible, the cost against the plain build is
+published, and both are gated.
+
+## 9. Towards 0.1
+
+- [ ] Fuzzing of everything the host controls: manifest, page responses,
+      proofs, receive replies. The host is the adversary of the threat
+      model; a response must be accepted or refused, never crash the VM.
+- [ ] RAM budget measured on a bare-metal build and compared with rule 3.
+- [ ] Public API review for semver, before the first minor version.
+- [ ] Documentation: threat model, integration guide for a new platform,
+      what the port does not protect against.
+- [ ] `SECURITY.md`.
+- [ ] One real platform as an example (candidate: Keystone 3, which
+      upstream targets).
+
+## Decisions to take
+
+Open questions, each to be settled in the milestone named.
+
+1. **Manifest signature (milestone 6).** Upstream's simulator signs with
+   HMAC-SHA256 and a fixed key, as a stand-in for ECDSA over secp256k1,
+   and fixes the signature size at 32 bytes. `purecrypto` has secp256k1
+   ECDSA: the reference platform can verify real signatures. Keep the
+   HMAC stand-in for interoperability with upstream's simulator, add
+   ECDSA, or both behind a choice?
+2. **Free cache slot (milestone 5).** Upstream marks a free slot with page
+   address 0, so a page at address 0 cannot be cached. Keep, or use an
+   explicit marker?
+3. **Eviction (milestone 5).** Upstream evicts a random slot (fixed-seed
+   LFSR) and commits every writeable page it evicts, dirty or not. Dirty
+   tracking saves host round-trips and counter increments; it is also one
+   more bit of state to protect. Measure before changing.
+4. **Crate layout (milestone 6).** One crate with features, or a
+   workspace: core, reference platform and simulator, guest SDK, tools?
+   The published crate must stay dependency-light either way.
+5. **Library name (before milestone 1 is released).** The package is
+   `vanadium-rs` because `vanadium` is taken on crates.io, so the library
+   is `vanadium_rs`. Keep, or give the library a shorter name while
+   nobody depends on it?
+6. **Following upstream.** Upstream is young (eight commits). Pin
+   `dad78ec` until milestone 6 passes, then review what changed.
