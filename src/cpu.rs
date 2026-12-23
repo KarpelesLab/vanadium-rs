@@ -585,3 +585,6 @@ fn rem(a: u32, b: u32) -> u32 {
 fn remu(a: u32, b: u32) -> u32 {
     a.checked_rem(b).unwrap_or(a)
 }
+
+#[cfg(test)]
+mod tests;
