@@ -28,6 +28,11 @@
 //! The bytes are given as they are to every parser: the fuzzer finds the
 //! lengths and the commands. The builders take their fields from the
 //! start of the same bytes.
+//!
+//! A proof of 33 nodes is 1090 bytes that a mutation does not write by
+//! chance. The start of the input is also read as a count and a few
+//! flags, from which the replies that carry a proof are made at each
+//! length around the right one, and given to their parsers.
 
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::proof::{
@@ -588,6 +593,33 @@ fn responses(input: &mut Input<'_>) -> Option<()> {
     Some(())
 }
 
+/// The replies that carry a proof, made from a count that the input
+/// gives: that many nodes, or some bytes less or more, behind a count
+/// byte that says so or says otherwise.
+fn framed(input: &mut Input<'_>) -> Option<()> {
+    let count = input.u8()?;
+    let [length, said, seed] = input.array()?;
+    let nodes = usize::from(count) * PROOF_NODE_SIZE;
+    let len = match length % 8 {
+        0..4 => nodes,
+        4 => nodes.saturating_sub(1),
+        5 => nodes + 1,
+        6 => nodes.saturating_sub(PROOF_NODE_SIZE),
+        _ => nodes + PROOF_NODE_SIZE,
+    };
+    let said = match said % 4 {
+        0..3 => count,
+        _ => said,
+    };
+    let proof = [vec![said], filler(u64::from(seed), len)].concat();
+    proofs(&proof);
+    proofs(&proof[1..]);
+    other_responses(&proof);
+    let page = [filler(u64::from(seed) ^ 0x70, PAGE_RESPONSE_SIZE), proof].concat();
+    page_responses(&page);
+    Some(())
+}
+
 /// The target: see the [module documentation](self).
 pub fn run(data: &[u8]) {
     manifest(data);
@@ -599,4 +631,6 @@ pub fn run(data: &[u8]) {
     let _ = requests(&mut input);
     let mut input = Input::new(data);
     let _ = responses(&mut input);
+    let mut input = Input::new(data);
+    let _ = framed(&mut input);
 }
