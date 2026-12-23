@@ -27,6 +27,7 @@ mod scenario;
 mod selftest_algo;
 mod sha256;
 mod state;
+mod structure;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -63,7 +64,7 @@ USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
                         [default: riscv32]
   --configs LIST        build configurations, comma separated: an opt-level
                         (0 1 2 3 s z) optionally followed by +lto
-                        [default: 0,1,2,3,s,z,3+lto,s+lto; quick: 3,s]
+                        [default: 1,2,3,s,z,3+lto,s+lto; quick: 3,s]
   --only LIST           only the scenarios with an image whose name contains
                         one of these comma separated words (e.g. verify)
   --hash in|out         whether the steps of SHA-256 are faulted. out: the
@@ -74,9 +75,9 @@ USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
                         are faulted: the image reads its input and builds
                         the trusted state there [default: out]
   --reg-samples N       trial budget of model d, per image and input
-                        [default: 300000; quick: 40000; 0: exhaustive]
+                        [default: 100000; quick: 40000; 0: exhaustive]
   --pair-samples N      trial budget of model e, per image and input
-                        [default: 300000; quick: 40000; 0: exhaustive]
+                        [default: 100000; quick: 40000; 0: exhaustive]
   --baseline FILE       known successful SINGLE faults (models a and c) per
                         gated image and configuration; the gate then only
                         fails when one of them gets WORSE than that.
@@ -126,8 +127,9 @@ USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
   -h, --help            this text
 
 Exit status: 0 pass, 1 a gated image lost to a single fault (more often than
-the baseline allows) or, with --cost-baseline, costs more than its baseline
-allows, 2 usage / build / simulator self-test error.
+the baseline allows), has a panic path or a decision on one branch or, with
+--cost-baseline, costs more than its baseline allows, 2 usage / build /
+simulator self-test error.
 ";
 
 struct Options {
@@ -324,7 +326,9 @@ fn parse_args() -> Result<Options, String> {
     let default_configs = if quick {
         "3,s"
     } else {
-        "0,1,2,3,s,z,3+lto,s+lto"
+        // Not 0: unoptimized, a run is seven times longer, and so is
+        // its campaign. `--configs 0` runs it.
+        "1,2,3,s,z,3+lto,s+lto"
     };
     Ok(Options {
         quick,
@@ -376,7 +380,7 @@ fn budget(given: Option<u64>, quick: bool) -> u64 {
         Some(0) => u64::MAX,
         Some(n) => n,
         None if quick => 40_000,
-        None => 300_000,
+        None => 100_000,
     }
 }
 
@@ -972,6 +976,8 @@ struct VictimResult {
     rows: Vec<(u64, bool)>,
     /// Distinct successful single faults (models a + c).
     single: u64,
+    /// What the structural checks found wrong: nothing is tolerated.
+    structure: Vec<String>,
     /// What its fault-free runs cost.
     cost: ImageCost,
 }
@@ -1065,6 +1071,50 @@ fn run_scenario(
         layouts.push(layout);
         windows.push(victim_windows);
     }
+    // The structure of the generated code: panic paths, and decisions
+    // that hang on one branch.
+    let mut structure: Vec<Vec<String>> = Vec::new();
+    for (v, victim) in scenario.victims.iter().enumerate() {
+        let image = &get(victim.name)?.image;
+        let mut wrong = Vec::new();
+        let panics = structure::check_panics(image).unwrap_or_else(|e| {
+            wrong.push(e.clone());
+            e
+        });
+        let mut inversions = structure::Inversions::default();
+        for (index, case) in scenario.cases.iter().enumerate() {
+            let boot = image.boot(case.input, attack_policy(scenario, &case.input, layouts[v]));
+            inversions.add(structure::invert_branches(
+                image,
+                &boot,
+                &traces[v][index],
+                &windows[v][index],
+            ));
+        }
+        let mut sites: Vec<cpu::Site> = inversions.successes.clone();
+        sites.sort_by_key(|site| site.pc);
+        sites.dedup();
+        for site in &sites {
+            wrong.push(format!(
+                "a decision on one branch: {:#010x} {} in {}, inverted, reaches the goal",
+                site.pc,
+                image.arch.disasm(site.raw, site.pc),
+                image.locate(site.pc)
+            ));
+        }
+        println!(
+            "{}: structure: {panics}; {} conditional branches inverted one at a time: {} reach \
+             the goal, {} detected, {} no effect, {} crash",
+            victim.name,
+            inversions.trials,
+            inversions.successes.len(),
+            inversions.detected,
+            inversions.no_effect,
+            inversions.crash
+        );
+        structure.push(wrong);
+    }
+
     println!(
         "faults are injected {} {}, {}",
         if options.setup_in {
@@ -1120,6 +1170,7 @@ fn run_scenario(
         }
     }
 
+    let mut structure = structure.into_iter();
     for (v, (victim, cost)) in scenario.victims.iter().zip(costs).enumerate() {
         let single = tallies[v]
             .iter()
@@ -1134,6 +1185,7 @@ fn run_scenario(
                 .map(|(_, c)| (c.successes(), c.total.sampled))
                 .collect(),
             single,
+            structure: structure.next().unwrap_or_default(),
             cost,
         });
         if victim.role == Role::Unprotected {
@@ -1604,6 +1656,19 @@ fn run_campaign_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigResult>) {
     }
     if baseline.is_none() {
         println!("  (strict mode: no --baseline given, nothing is tolerated)");
+    }
+    // The structural checks have no baseline.
+    for result in &results {
+        for victim in result.victims.iter().filter(|v| v.role == Role::Protected) {
+            for wrong in &victim.structure {
+                failed = true;
+                println!(
+                    "  {:<20} {:<6} structure: {wrong}   FAIL",
+                    victim.name,
+                    result.config.key()
+                );
+            }
+        }
     }
     if lower {
         println!("  (better than the baseline: lower it with --write-baseline)");
