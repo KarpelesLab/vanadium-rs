@@ -157,6 +157,24 @@ In host/ (the crate vanadium-rs-host, which is not published):
 - host/testdata/*.txt (tests only): output of upstream's hsm_sim.c and
   VM, run by host/tools/upstream/.
 
+In campaign/ (the fault-injection campaign, which is not published):
+
+- The campaign reuses the campaign runner and the firmware support of
+  the glitchshield crate (KarpelesLab, Apache-2.0, v0.2.0, commit
+  d3e1ed2b944d326323f88c5df4f7ed5514446c64): the ELF loader, the RV32IMC
+  and ARMv6-M Thumb interpreters with their tests and vectors, the fault
+  models, the campaign loop, the cost measurement, the gates and the
+  device support of the firmware images. Each copied file names its
+  origin in its first line.
+- The attacks of the campaign (a page replayed at an older counter, a
+  proof that does not prove its entry) follow the hardening tests of
+  ph-vanadium (vm/tests/hardening/campaign_vm.c); no code is taken from
+  them.
+- The scenarios, the native model of the tree (written from RFC 6962),
+  the reader of the trusted state, the fault window, the checks on the
+  generated code, the firmware images and the SHA-256 of the runner
+  (written from FIPS 180-4) are new.
+
 In sdk/ (the guest SDK, its example guests and their runner, which are
 not published):
 

@@ -433,19 +433,42 @@ machines, not yet those of this crate:
 In the manner of `glitchshield`'s `campaign/` and `asm-check/`: the VM
 compiled for a real target, run in a simulator, faulted at every step.
 
-- [ ] Firmware images of the VM for `riscv32imc` and `thumbv6m`, running
-      upstream's attack programs, each in a plain and a protected build.
-- [ ] Fault models: instruction skip, instruction bit flip, register bit
+The campaign is in `campaign/`, with its results and its limits in
+`campaign/README.md`. So far it faults the Merkle tree; the rest of the
+perimeter follows.
+
+- [x] The runner: glitchshield's, reused (ELF loader, RV32IMC and ARMv6-M
+      Thumb simulators, fault models, gates), with the scenarios of this
+      crate.
+- [x] Fault models: instruction skip, instruction bit flip, register bit
       flip, two skips. Upstream's campaign instruments C statements; this
       one faults the compiled code.
-- [ ] Classification: attack success, detected, no effect. A success is
-      one of upstream's (host memory read or written, verdict turned into
-      a clean exit, exit code changed) or, for the streaming VM, a forged
-      or a replayed page accepted.
-- [ ] Structural checks on the assembly: hardened decisions are not folded
-      into one branch, no panic path is linked.
-- [ ] Baselines for single-fault successes and for cost (flash, stack,
-      executed instructions), gated in CI.
+- [x] Firmware images of the Merkle tree for `riscv32imc` and `thumbv6m`,
+      each in a plain and a protected build: a replayed entry, a proof
+      that does not prove its entry, on `verify_proof`, `insert` and
+      `update`. A success is a request accepted, or a trusted state
+      changed by a refused one.
+- [x] Structural checks on the generated code: no panic path outside the
+      software hash, and no single inverted branch that reaches the goal
+      on a protected image.
+- [x] Baselines for single-fault successes and for cost (flash, RAM,
+      stack, executed instructions), with a gate.
+- [ ] The residual single faults of the Merkle tree: 15 single skipped
+      instructions still succeed over the seven build configurations
+      (4 make `insert` accept on Thumb, 11 change the state on RV32 with
+      the request refused), and a few hundred single bit flips. Each is
+      listed in the README with its instruction and source line. Close
+      what can be closed in this crate, and report the ones that are in
+      `glitchshield`'s primitives.
+- [ ] The same for the rest of the perimeter: the page request and commit
+      of `pager` (a forged or a replayed page accepted), the mapper and
+      the dispatcher of `flat` and `ecall` (host memory read or written,
+      a call not authorized), the halt state and the verdict (a trap
+      turned into a clean exit, an exit code changed), the start of an
+      application (a manifest whose signature does not verify).
+- [ ] The gates in CI, with the compiler pinned. The counts depend on the
+      generated code, which moves whenever the crate changes: the
+      baselines are recorded again after each change of the sources.
 
 Done when the residual single faults of the protected build are listed
 with the source line responsible, the cost against the plain build is
