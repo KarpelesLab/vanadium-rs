@@ -61,6 +61,10 @@ static struct {
      * address that call was given in a0. */
     bool a0_is_send;
     uint32_t send_from;
+    /* The same for the last Keccak-256 call, and whether it succeeded. */
+    bool a0_is_hash;
+    uint32_t hash_from;
+    bool hash_ok;
 } seen;
 
 static bool driver_execute(struct rv_cpu *cpu, uint32_t insn)
@@ -68,12 +72,21 @@ static bool driver_execute(struct rv_cpu *cpu, uint32_t insn)
     uint32_t a0 = cpu->regs[RV_REG_A0];
     uint32_t t0 = cpu->regs[RV_REG_T0];
     bool ok = rv_cpu_execute(cpu, insn);
+    bool call = insn == 0x00000073u;
 
-    if (insn == 0x00000073u && t0 == ECALL_IO_SEND) {
+    if (call && t0 == ECALL_IO_SEND) {
         seen.a0_is_send = true;
+        seen.a0_is_hash = false;
         seen.send_from = a0;
+    } else if (call && t0 >= ECALL_KECCAK256_INIT &&
+               t0 <= ECALL_KECCAK256_FINAL) {
+        seen.a0_is_hash = true;
+        seen.a0_is_send = false;
+        seen.hash_from = a0;
+        seen.hash_ok = ok;
     } else if (cpu->regs[RV_REG_A0] != a0) {
         seen.a0_is_send = false;
+        seen.a0_is_hash = false;
     }
     seen.cpu = *cpu;
     return ok;
@@ -184,7 +197,7 @@ static struct outcome run(const uint32_t *words, size_t n_words,
 /* ------------------------------------------------------------------ */
 
 enum { ZERO = 0, RA = 1, SP = 2, T0 = 5, T1 = 6, T2 = 7, S1 = 9, A0 = 10,
-       A1 = 11 };
+       A1 = 11, A2 = 12 };
 
 #define ECALL    0x00000073u
 #define EBREAK   0x00100073u
@@ -268,6 +281,29 @@ static void sys(uint32_t number, uint32_t a0, uint32_t a1)
     li(A1, a1);
     li(T0, number);
     w(ECALL);
+}
+
+/* The system call `number` with three arguments. */
+static void sys3(uint32_t number, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    li(A2, a2);
+    sys(number, a0, a1);
+}
+
+/* The three Keccak-256 calls. */
+static void hash_init(uint32_t context)
+{
+    sys(ECALL_KECCAK256_INIT, context, 0);
+}
+
+static void hash_update(uint32_t context, uint32_t from, uint32_t size)
+{
+    sys3(ECALL_KECCAK256_UPDATE, context, from, size);
+}
+
+static void hash_final(uint32_t context, uint32_t to)
+{
+    sys(ECALL_KECCAK256_FINAL, context, to);
 }
 
 /* The exit call, with what a0 holds. */
@@ -393,6 +429,10 @@ static void emit(const uint8_t *input, size_t input_size, size_t capacity,
            o.memory[0], o.memory[1], o.memory[2]);
     if (seen.a0_is_send) {
         printf("send_from: Some(0x%" PRIx32 "), ", seen.send_from);
+    }
+    if (seen.a0_is_hash) {
+        printf("hash_from: Some((0x%" PRIx32 ", %s)), ", seen.hash_from,
+               seen.hash_ok ? "true" : "false");
     }
     printf("..DEFAULTS },\n");
 }
@@ -607,6 +647,112 @@ static void buffer_cases(const struct section *s, unsigned ends)
     }
 }
 
+/* The buffers of the Keccak-256 calls around the ends of a section: the
+ * context, the message and the digest. Every context that a call takes
+ * was written by the init call. */
+static void hash_cases(const struct section *s, unsigned ends)
+{
+    /* Where the context and the digest are when another buffer is at the
+     * ends of the section: in a section that is not this one. */
+    const struct section *other =
+        s == &data_section ? &heap_section : &data_section;
+    uint32_t context = other->addr + 0x100u;
+    uint32_t digest = other->addr + 0x300u;
+    uint32_t end = s->addr + s->size;
+    const struct {
+        const char *name;
+        uint32_t addr;
+        uint32_t size;
+        unsigned at;
+    } out[] = {
+        { "0 at end+1", end + 1u, 0, END },
+        { "0 at start-1", s->addr - 1u, 0, START },
+        { "1 at end", end, 1, END },
+        { "5 at end-4", end - 4u, 5, END },
+        { "2 at start-1", s->addr - 1u, 2, START },
+    };
+    size_t i;
+
+    /* The context in the first and in the last bytes of the section, and
+     * the digest in its last bytes. */
+    if (s->writeable) {
+        plant(s->addr + 600u, 0x64636261u);
+        hash_init(s->addr);
+        hash_update(s->addr, s->addr + 600u, 4);
+        hash_final(s->addr, s->addr + 700u);
+        hash_init(end - 400u);
+        hash_update(end - 400u, s->addr + 600u, 3);
+        hash_final(end - 400u, end - 432u);
+        sys(ECALL_IO_SEND, s->addr + 700u, 32);
+        sys(ECALL_IO_SEND, end - 432u, 32);
+        exit_with(7);
+        CASE("%s: hashes with a context at its start and at its end",
+             s->name);
+    } else {
+        /* A context that the guest cannot write. */
+        hash_init(s->addr + 0x200u);
+        exit_with(7);
+        CASE("%s: hash context in it", s->name);
+        hash_init(context);
+        hash_final(context, s->addr + 0x200u);
+        exit_with(7);
+        CASE("%s: digest in it", s->name);
+    }
+
+    /* The context and the digest, one byte out. No call gets as far as
+     * taking the bytes for a context. */
+    if ((ends & END) != 0) {
+        hash_init(end - 399u);
+        exit_with(7);
+        CASE("%s: hash context at end-399", s->name);
+        hash_update(end - 399u, context, 1);
+        exit_with(7);
+        CASE("%s: update with a context at end-399", s->name);
+        hash_final(end - 399u, digest);
+        exit_with(7);
+        CASE("%s: final with a context at end-399", s->name);
+        hash_init(context);
+        hash_final(context, end - 31u);
+        exit_with(7);
+        CASE("%s: digest at end-31", s->name);
+    }
+    if ((ends & START) != 0) {
+        hash_init(s->addr - 1u);
+        exit_with(7);
+        CASE("%s: hash context at start-1", s->name);
+        hash_init(context);
+        hash_final(context, s->addr - 1u);
+        exit_with(7);
+        CASE("%s: digest at start-1", s->name);
+    }
+
+    /* The message: inside, then each way out. */
+    if (s->writeable) {
+        plant(s->addr, 0x64636261u);
+        plant(end - 8u, 0x34333231u);
+        plant(end - 4u, 0x38373635u);
+    }
+    hash_init(context);
+    hash_update(context, s->addr, 5);
+    hash_update(context, end, 0);
+    hash_update(context, end - 5u, 5);
+    hash_final(context, digest);
+    sys(ECALL_IO_SEND, digest, 32);
+    exit_with(7);
+    CASE("%s: hash of its first and last bytes", s->name);
+    for (i = 0; i < sizeof(out) / sizeof(out[0]); i++) {
+        if ((ends & out[i].at) == 0) {
+            continue;
+        }
+        hash_init(context);
+        hash_update(context, out[i].addr, out[i].size);
+        hash_final(context, digest);
+        sys(ECALL_IO_SEND, digest, 32);
+        exit_with(7);
+        CASE("%s: hash of %s", s->name, out[i].name);
+    }
+}
+
 /* Instructions fetched from a section other than the code, and at its
  * end. */
 static void fetch_cases(const struct section *s)
@@ -689,6 +835,164 @@ static void upstream_cases(void)
     UPSTREAM("ebreak", prog_break);
 }
 
+/* bne rs1, rs2, offset. */
+static uint32_t bne(int rs1, int rs2, uint32_t offset)
+{
+    return ((offset >> 12) & 1u) << 31 | ((offset >> 5) & 0x3fu) << 25
+        | (uint32_t)rs2 << 20 | (uint32_t)rs1 << 15 | 1u << 12
+        | ((offset >> 1) & 0xfu) << 8 | ((offset >> 11) & 1u) << 7 | 0x63u;
+}
+
+/* The words of the program up to `offset` of the code are zeroes from
+ * here: what follows is data of the guest. */
+static void pad_to(uint32_t offset)
+{
+    if (n_halves > offset / 2u) {
+        die("a program is longer than its padding");
+    }
+    while (n_halves < offset / 2u) {
+        h(0);
+    }
+}
+
+/* Hashes with the Keccak-256 calls, as a guest makes them. */
+static void hash_sessions(void)
+{
+    static uint8_t text[300];
+    uint32_t context = VH_DATA_ADDR + 0x100u;
+    uint32_t copy = VH_STACK_ADDR + 0x100u;
+    uint32_t digest = VH_DATA_ADDR + 0x300u;
+    uint32_t message = VH_DATA_ADDR + 0x400u;
+    size_t i;
+    int k;
+
+    for (i = 0; i < sizeof(text); i++) {
+        text[i] = (uint8_t)(i * 7u + 1u);
+    }
+
+    hash_init(context);
+    hash_final(context, digest);
+    sys(ECALL_IO_SEND, digest, 32);
+    exit_with(7);
+    CASE("keccak256: no message");
+
+    plant(message, 0x00636261u);
+    hash_init(context);
+    hash_update(context, message, 3);
+    hash_final(context, digest);
+    sys(ECALL_IO_SEND, digest, 32);
+    exit_with(7);
+    CASE("keccak256: abc");
+
+    /* More than two blocks in one update. Upstream's library absorbs a
+     * block where the harness has it if that is at a multiple of 8, and
+     * through the context if not. */
+    for (k = 0; k < 2; k++) {
+        uint32_t from = message + (k == 0 ? 1u : 0u);
+
+        sys(ECALL_IO_RECV, from, sizeof(text));
+        hash_init(context);
+        hash_update(context, from, sizeof(text));
+        hash_final(context, digest);
+        sys(ECALL_IO_SEND, digest, 32);
+        exit_with(7);
+        emit(text, sizeof(text), 256, 1000, "keccak256: 300 bytes at %s",
+             k == 0 ? "an odd address" : "a multiple of 8");
+    }
+
+    /* Updates of sizes that end before, on and after a block. */
+    sys(ECALL_IO_RECV, message + 1u, sizeof(text));
+    hash_init(context);
+    hash_update(context, message + 1u, 0);
+    hash_update(context, message + 1u, 1);
+    hash_update(context, message + 2u, 135);
+    hash_update(context, message + 137u, 137);
+    hash_update(context, message + 274u, 26);
+    hash_final(context, digest);
+    sys(ECALL_IO_SEND, digest, 32);
+    exit_with(7);
+    emit(text, sizeof(text), 256, 1000, "keccak256: 300 bytes in five updates");
+
+    /* A context is the guest's to copy: two hashes that started as one.
+     * The guest copies the 400 bytes, a word at a time. */
+    sys(ECALL_IO_RECV, message + 1u, sizeof(text));
+    hash_init(context);
+    hash_update(context, message + 1u, 200);
+    li(T1, context);
+    li(T2, copy);
+    li(A1, context + 400u);
+    w(load(4, A0, T1, 0));
+    w(store(4, A0, T2, 0));
+    w(addi(T1, T1, 4));
+    w(addi(T2, T2, 4));
+    w(bne(T1, A1, (uint32_t)-16));
+    hash_update(context, message + 201u, 100);
+    hash_update(copy, message + 12u, 77);
+    hash_final(context, digest);
+    hash_final(copy, digest + 32u);
+    sys(ECALL_IO_SEND, digest, 64);
+    exit_with(7);
+    emit(text, sizeof(text), 256, 2000,
+         "keccak256: a context copied after a common prefix");
+
+    /* A final does not write the context: the hash is ended twice, and
+     * gone on with. */
+    sys(ECALL_IO_RECV, message + 1u, sizeof(text));
+    hash_init(context);
+    hash_update(context, message + 1u, 100);
+    hash_final(context, digest);
+    hash_final(context, digest + 32u);
+    hash_update(context, message + 101u, 200);
+    hash_final(context, digest + 64u);
+    sys(ECALL_IO_SEND, digest, 96);
+    exit_with(7);
+    emit(text, sizeof(text), 256, 1000,
+         "keccak256: a context ended twice, and gone on with");
+
+    /* A context in the code, as an init call writes it: a final reads
+     * it, an update cannot write it back. */
+    for (k = 0; k < 2; k++) {
+        uint32_t in_code = VH_CODE_ADDR + 0x200u;
+
+        if (k == 0) {
+            hash_final(in_code, digest);
+            sys(ECALL_IO_SEND, digest, 32);
+        } else {
+            hash_update(in_code, message, 1);
+        }
+        exit_with(7);
+        pad_to(0x200u + 396u);
+        w(136);
+        CASE("keccak256: %s with a context in the code",
+             k == 0 ? "a final" : "an update");
+    }
+
+    /* A message that no memory has. */
+    hash_init(context);
+    hash_update(context, VH_DATA_ADDR, 0xffffffffu);
+    exit_with(7);
+    CASE("keccak256: a message of 0xffffffff bytes");
+    hash_init(context);
+    hash_update(context, 0xfffffff0u, 0x20);
+    exit_with(7);
+    CASE("keccak256: a message across the last address");
+    hash_init(context);
+    hash_update(context, 0x70000000u, 0);
+    hash_final(context, digest);
+    sys(ECALL_IO_SEND, digest, 32);
+    exit_with(7);
+    CASE("keccak256: no byte, nowhere");
+
+    /* The message that is the context, and the digest on the context:
+     * at an odd address, as a guest may keep it. */
+    hash_init(context + 1u);
+    hash_update(context + 1u, context + 1u, 400);
+    hash_final(context + 1u, context + 1u);
+    sys(ECALL_IO_SEND, context + 1u, 32);
+    exit_with(7);
+    CASE("keccak256: the context as its message, and under its digest");
+}
+
 /* Each way a run ends, and the two host buffers. */
 static void other_cases(void)
 {
@@ -719,10 +1023,31 @@ static void other_cases(void)
         exit_a0();
         CASE("system call %" PRIu32, unknown[i]);
     }
-    /* The numbers that upstream serves and this port does not serve yet. */
-    sys(ECALL_DEBUG, VH_DATA_ADDR, 0);
-    exit_with(7);
-    CASE("system call 1 (debug), with nothing to print");
+    /* The debug call. Upstream's harness is built without HAS_DEBUG:
+     * the call does nothing, whatever it is given. */
+    {
+        const struct {
+            const char *name;
+            uint32_t addr;
+            uint32_t size;
+        } debug[] = {
+            { "nothing to print", VH_DATA_ADDR, 0 },
+            { "5 bytes", VH_DATA_ADDR, 5 },
+            { "1023 bytes", VH_STACK_ADDR, 1023 },
+            { "1024 bytes", VH_STACK_ADDR, 1024 },
+            { "0xffffffff bytes", VH_STACK_ADDR, 0xffffffffu },
+            { "4 bytes that are not in memory", 0x70000000u, 4 },
+            { "no byte, nowhere", 0x70000000u, 0 },
+        };
+        for (i = 0; i < sizeof(debug) / sizeof(debug[0]); i++) {
+            plant(VH_DATA_ADDR, 0x64636261u);
+            sys(ECALL_DEBUG, debug[i].addr, debug[i].size);
+            exit_a0();
+            CASE("debug: %s", debug[i].name);
+        }
+    }
+
+    hash_sessions();
 
     /* A jump to an address that is no instruction of the guest. */
     for (i = 0; i < sizeof(nowhere) / sizeof(nowhere[0]); i++) {
@@ -908,7 +1233,48 @@ static void edge_cases(void)
     jump(meet - 2u);
     CASE("an instruction half in the data and half in the stack");
 
+    /* A message of a hash over the data and the stack. Upstream's
+     * harness takes a message in one section. The port reads it a block
+     * at a time: the first message has a block on each side, the second
+     * one has a block over both. */
+    plant(meet - 4u, 0x64636261u);
+    plant(meet, 0x68676665u);
+    hash_init(VH_HEAP_ADDR);
+    hash_update(VH_HEAP_ADDR, meet - 136u, 272);
+    hash_final(VH_HEAP_ADDR, VH_HEAP_ADDR + 0x200u);
+    sys(ECALL_IO_SEND, VH_HEAP_ADDR + 0x200u, 32);
+    exit_with(7);
+    CASE("keccak256: a message of 272 bytes, half in the data and half in "
+         "the stack");
+    plant(meet - 4u, 0x64636261u);
+    plant(meet, 0x68676665u);
+    hash_init(VH_HEAP_ADDR);
+    hash_update(VH_HEAP_ADDR, meet - 100u, 200);
+    exit_with(7);
+    CASE("keccak256: a message of 200 bytes, half in the data and half in "
+         "the stack");
+
     /* The two ends of the address space. */
+    hash_init(0u - 400u);
+    hash_update(0u - 400u, 0xfffff000u, 3);
+    hash_final(0u - 400u, 0xfffff100u);
+    sys(ECALL_IO_SEND, 0xfffff100u, 32);
+    exit_with(7);
+    CASE("keccak256: a context up to the last address");
+    hash_init(VH_HEAP_ADDR);
+    hash_update(VH_HEAP_ADDR, 0xfffffff0u, 16);
+    hash_final(VH_HEAP_ADDR, 0xffffffe0u);
+    sys(ECALL_IO_SEND, 0xffffffe0u, 32);
+    exit_with(7);
+    CASE("keccak256: a message and a digest up to the last address");
+    hash_init(VH_HEAP_ADDR);
+    hash_update(VH_HEAP_ADDR, 0xfffffff0u, 17);
+    exit_with(7);
+    CASE("keccak256: a message across the last address");
+    hash_init(VH_HEAP_ADDR);
+    hash_final(VH_HEAP_ADDR, 0xffffffe1u);
+    exit_with(7);
+    CASE("keccak256: a digest across the last address");
     sys(ECALL_IO_SEND, 0xfffffffcu, 8);
     exit_with(7);
     CASE("send across the last address");
@@ -985,6 +1351,9 @@ static void print_vectors(void)
         "    /// If `a0` is what a send call left there: the address that this\n"
         "    /// call was given in `a0`.\n"
         "    pub send_from: Option<u32>,\n"
+        "    /// If `a0` is what a Keccak-256 call left there: the address that\n"
+        "    /// this call was given in `a0`, and whether it succeeded.\n"
+        "    pub hash_from: Option<(u32, bool)>,\n"
         "}\n"
         "\n"
         "/// Sections, and the cases that were run in them.\n"
@@ -1003,7 +1372,8 @@ static void print_vectors(void)
         "\n"
         "/// What a case has when it does not say: nothing to receive, 256\n"
         "/// bytes to send and 1000 instructions, as upstream's tests, nothing\n"
-        "/// sent, and an `a0` that is not the result of a send call.\n"
+        "/// sent, and an `a0` that is not the result of a send call or of a\n"
+        "/// Keccak-256 call.\n"
         "pub const DEFAULTS: Case = Case {\n"
         "    name: \"\",\n"
         "    program: \"\",\n"
@@ -1018,6 +1388,7 @@ static void print_vectors(void)
         "    regs: &[],\n"
         "    memory: [0; 3],\n"
         "    send_from: None,\n"
+        "    hash_from: None,\n"
         "};\n"
         "\n"
         "/// The sets.\n"
@@ -1042,6 +1413,10 @@ static void print_vectors(void)
     buffer_cases(&data_section, START | END);
     buffer_cases(&stack_section, START | END);
     buffer_cases(&heap_section, START | END);
+    hash_cases(&code_section, START | END);
+    hash_cases(&data_section, START | END);
+    hash_cases(&stack_section, START | END);
+    hash_cases(&heap_section, START | END);
     fetch_cases(&data_section);
     fetch_cases(&stack_section);
     fetch_cases(&heap_section);
@@ -1057,6 +1432,9 @@ static void print_vectors(void)
     buffer_cases(&code_section, START);
     buffer_cases(&data_section, END);
     buffer_cases(&heap_section, END);
+    hash_cases(&code_section, START);
+    hash_cases(&data_section, END);
+    hash_cases(&heap_section, END);
     fetch_cases(&heap_section);
     edge_cases();
 #endif
@@ -1166,6 +1544,13 @@ int main(int argc, char **argv)
 {
     if (sizeof(size_t) != 4 || sizeof(uintptr_t) != 4) {
         die("to be built for a 32-bit host (-m32)");
+    }
+    /* Upstream's library absorbs a block of a message where the harness
+     * has it if that is at a multiple of 8: what a guest address is for
+     * it has to be the same at every build. */
+    if ((uintptr_t)arena.code % 8u != 0 || (uintptr_t)arena.data % 8u != 0 ||
+        (uintptr_t)arena.stack % 8u != 0 || (uintptr_t)arena.heap % 8u != 0) {
+        die("the sections of the harness are not aligned on 8 bytes");
     }
     gs_set_glitch_handler(on_glitch);
 

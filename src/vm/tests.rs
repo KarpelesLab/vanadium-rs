@@ -296,7 +296,7 @@ fn package(program: &[u32]) -> Host {
 
 /// Upstream's calls, for the machine of a VM of any cache sizes.
 fn upstream<const C: usize, const S: usize, const D: usize>()
--> [Syscall<Paged<TestPlatform, C, S, D>>; 5] {
+-> [Syscall<Paged<TestPlatform, C, S, D>>; 9] {
     Syscall::UPSTREAM
 }
 

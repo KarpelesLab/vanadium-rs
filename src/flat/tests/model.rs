@@ -12,13 +12,21 @@
 //!
 //! It does what the documentation of `flat` and of `ecall` says where
 //! they say that they differ from upstream's harness: the fetch of a
-//! 16-bit instruction, `c.ebreak`, and the result of a send. Its reverse
-//! call is upstream's, on a buffer that one section has: the two agree
-//! where no two sections are within 4096 bytes of each other.
+//! 16-bit instruction, `c.ebreak`, the result of a call that answers yes
+//! or no, the context that a Keccak-256 call takes and the pieces that it
+//! reads its message in, the debug call of a build with the `debug`
+//! feature. Its reverse call is upstream's, on a buffer that one section
+//! has: the two agree where no two sections are within 4096 bytes of each
+//! other.
+//!
+//! Its Keccak-256 is not the one of the calls: it is the plain one of the
+//! tests of `ecall`, a byte at a time on a context that is parsed.
 
 use std::vec::Vec;
 
 use super::*;
+use crate::ecall::keccak_reference::{BLOCK_SIZE, Context};
+use crate::ecall::{DEBUG_MAX_SIZE, KECCAK256_CONTEXT_SIZE};
 
 /// The plain machine.
 pub struct Model<'m> {
@@ -151,6 +159,75 @@ impl<'m> Model<'m> {
         size
     }
 
+    /// The debug call: nothing, in a build without the `debug` feature.
+    /// With it, upstream's `sys_debug` with `HAS_DEBUG`, and the text
+    /// goes nowhere.
+    fn debug(&mut self, addr: u32, size: u32) -> bool {
+        if !cfg!(feature = "debug") {
+            return true;
+        }
+        size <= DEBUG_MAX_SIZE && self.buffer(addr, u64::from(size), false).is_some()
+    }
+
+    /// The bytes of a buffer that the guest can read.
+    fn load(&mut self, addr: u32, size: usize) -> Option<Vec<u8>> {
+        let at = self.buffer(addr, size as u64, false)?;
+        Some(self.arena.bytes[at..at + size].to_vec())
+    }
+
+    /// Writes a buffer that the guest can write.
+    fn store(&mut self, addr: u32, bytes: &[u8]) -> bool {
+        let Some(at) = self.buffer(addr, bytes.len() as u64, true) else {
+            return false;
+        };
+        self.arena.bytes[at..at + bytes.len()].copy_from_slice(bytes);
+        true
+    }
+
+    /// The context of a hash at `addr`, if the guest can read it. `None`
+    /// in `Some` if it is not one that the calls take.
+    fn context(&mut self, addr: u32) -> Option<Option<Context>> {
+        let bytes = self.load(addr, KECCAK256_CONTEXT_SIZE)?;
+        Some(Context::from_bytes(&bytes.try_into().unwrap()))
+    }
+
+    /// The Keccak-256 init call: the context is read, as upstream reads
+    /// it, and written.
+    fn hash_init(&mut self, addr: u32) -> bool {
+        self.context(addr).is_some() && self.store(addr, &Context::new().to_bytes())
+    }
+
+    /// The Keccak-256 update call.
+    fn hash_update(&mut self, addr: u32, mut from: u32, mut left: u32) -> bool {
+        let Some(Some(mut context)) = self.context(addr) else {
+            return false;
+        };
+        // The last byte of the message has an address.
+        if left != 0 && u64::from(from) + u64::from(left) > 1 << 32 {
+            self.pending = Some(Trap::Buffer);
+            return false;
+        }
+        // In pieces that complete a block, each a buffer of its own.
+        while left != 0 {
+            let count = left.min((BLOCK_SIZE - context.rest()) as u32);
+            let Some(piece) = self.load(from, count as usize) else {
+                return false;
+            };
+            context.update(&piece);
+            from = from.wrapping_add(count);
+            left -= count;
+        }
+        self.store(addr, &context.to_bytes())
+    }
+
+    /// The Keccak-256 final call: the context is not written.
+    fn hash_final(&mut self, addr: u32, to: u32) -> bool {
+        let Some(Some(context)) = self.context(addr) else {
+            return false;
+        };
+        self.store(to, &context.finalize())
+    }
+
     /// Upstream's `sys_reverse`.
     fn reverse(&mut self, addr: u32, size: u32) -> bool {
         if size == 0 || size > 4096 {
@@ -190,9 +267,25 @@ impl Bus for Model<'_> {
     fn ecall(&mut self, cpu: &mut Cpu) -> Result<(), Trap> {
         let (a0, a1) = (cpu.regs[A0], cpu.regs[A1]);
         let success = match cpu.regs[T0] {
+            1 => self.debug(a0, a1),
             2 => {
                 self.halt(Outcome::Exit(a0));
                 false
+            }
+            10 => {
+                let done = self.hash_init(a0);
+                cpu.regs[A0] = u32::from(done);
+                done
+            }
+            11 => {
+                let done = self.hash_update(a0, a1, cpu.regs[A2]);
+                cpu.regs[A0] = u32::from(done);
+                done
+            }
+            12 => {
+                let done = self.hash_final(a0, a1);
+                cpu.regs[A0] = u32::from(done);
+                done
             }
             20 => {
                 let sent = self.send(a0, a1);

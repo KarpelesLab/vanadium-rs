@@ -26,16 +26,19 @@
 //!
 //! | Number | Call | Arguments | Result in `a0` |
 //! |---|---|---|---|
+//! | [1](number::DEBUG) | [`debug()`] | `a0`: address, `a1`: size | unchanged |
 //! | [2](number::EXIT) | [`exit`] | `a0`: code | none: the guest does not resume |
+//! | [10](number::KECCAK256_INIT) | [`keccak256_init`] | `a0`: context | 1 |
+//! | [11](number::KECCAK256_UPDATE) | [`keccak256_update`] | `a0`: context, `a1`: address, `a2`: size | 1 |
+//! | [12](number::KECCAK256_FINAL) | [`keccak256_final`] | `a0`: context, `a1`: address of the digest | 1 |
 //! | [20](number::SEND) | [`send`] | `a0`: address, `a1`: size | 1 |
 //! | [21](number::RECV) | [`recv`] | `a0`: address, `a1`: size | number of bytes received |
 //! | [30](number::HOST_ADD) | [`host_add`] | `a0`: a number | the number plus 100 |
 //! | [31](number::REVERSE) | [`reverse`] | `a0`: address, `a1`: size | unchanged |
 //!
-//! The numbers 1 (debug) and 10 to 12 (keccak256) are upstream's too.
-//! Their calls are [`debug()`], [`keccak256_init`], [`keccak256_update`]
-//! and [`keccak256_final`]; the table of upstream's calls does not have
-//! them yet.
+//! The debug call hands the text of the guest to the machine in a build
+//! with the `debug` feature of this crate. Without the feature, which is
+//! the default, it is served and does nothing.
 //!
 //! # Results
 //!
@@ -170,6 +173,11 @@ mod keccak;
 mod on_flat;
 #[cfg(test)]
 mod tests;
+
+/// A plain Keccak-256 on the context of the guest, for the models that
+/// the tests of this crate compare a machine with.
+#[cfg(test)]
+pub(crate) use keccak::reference as keccak_reference;
 
 pub use debug::{DEBUG_MAX_SIZE, debug};
 pub use demo::{host_add, reverse};
@@ -351,10 +359,16 @@ impl<M: ?Sized> Syscall<M> {
 }
 
 impl<M: Machine + ?Sized> Syscall<M> {
-    /// The calls of this module, under upstream's numbers: [`exit`],
+    /// The calls of this module, under upstream's numbers and in the
+    /// order of upstream's table: [`debug()`], [`exit`],
+    /// [`keccak256_init`], [`keccak256_update`], [`keccak256_final`],
     /// [`send`], [`recv`], [`host_add`] and [`reverse`].
-    pub const UPSTREAM: [Self; 5] = [
+    pub const UPSTREAM: [Self; 9] = [
+        Self::new(number::DEBUG, debug),
         Self::new(number::EXIT, exit),
+        Self::new(number::KECCAK256_INIT, keccak256_init),
+        Self::new(number::KECCAK256_UPDATE, keccak256_update),
+        Self::new(number::KECCAK256_FINAL, keccak256_final),
         Self::new(number::SEND, send),
         Self::new(number::RECV, recv),
         Self::new(number::HOST_ADD, host_add),

@@ -24,6 +24,7 @@ enum Asked {
     Recv(u32, u32),
     Exit(u32),
     Trap(Trap, u32),
+    Debug(Vec<u8>),
 }
 
 /// A machine with one writeable piece of memory, and a record of what it
@@ -116,6 +117,10 @@ impl Machine for Recorder {
     fn trap(&mut self, trap: Trap, code: u32) {
         self.asked.push(Asked::Trap(trap, code));
     }
+
+    fn debug(&mut self, text: &[u8]) {
+        self.asked.push(Asked::Debug(text.to_vec()));
+    }
 }
 
 /// A call that an embedder adds, and that needs more of its machine than
@@ -160,7 +165,7 @@ fn the_table_of_upstream_has_upstream_numbers() {
         .iter()
         .map(Syscall::number)
         .collect();
-    assert_eq!(numbers, [2, 20, 21, 30, 31]);
+    assert_eq!(numbers, [1, 2, 10, 11, 12, 20, 21, 30, 31]);
     assert_eq!(
         [
             number::DEBUG,
@@ -176,6 +181,8 @@ fn the_table_of_upstream_has_upstream_numbers() {
         [1, 2, 10, 11, 12, 20, 21, 30, 31]
     );
     assert_eq!(MAX_IO_SIZE, 4096);
+    assert_eq!(DEBUG_MAX_SIZE, 1023);
+    assert_eq!((KECCAK256_CONTEXT_SIZE, KECCAK256_DIGEST_SIZE), (400, 32));
     let call = Syscall::<Recorder>::new(7, ping);
     assert_eq!(std::format!("{call:?}"), "Syscall { number: 7, .. }");
     assert_eq!(call.clone().number(), 7);
@@ -549,4 +556,273 @@ fn reverse_stops_at_the_round_that_is_refused() {
     let mut machine = Holed(Recorder::new(512));
     let mut cpu = asking(number::REVERSE, BASE, 512);
     assert_eq!(reverse(&mut machine, &mut cpu), Err(Trap::Buffer));
+}
+
+/// A machine that has only what the trait requires: as one written before
+/// the trait had [`Machine::debug`].
+struct Mute {
+    read: usize,
+}
+
+impl Machine for Mute {
+    fn read_guest(&mut self, _addr: u32, buf: &mut [u8]) -> Result<(), Trap> {
+        self.read += buf.len();
+        Ok(())
+    }
+
+    fn write_guest(&mut self, _addr: u32, _bytes: &[u8]) -> Result<(), Trap> {
+        Ok(())
+    }
+
+    fn send(&mut self, _addr: u32, _size: u32) -> Result<(), Trap> {
+        Ok(())
+    }
+
+    fn recv(&mut self, _addr: u32, _size: u32) -> Result<u32, Trap> {
+        Ok(0)
+    }
+
+    fn exit(&mut self, _code: u32) {}
+
+    fn trap(&mut self, _trap: Trap, _code: u32) {}
+}
+
+/// The text of a debug call is dropped by a machine that does not say
+/// what to do with it. The call is served all the same.
+#[test]
+fn a_machine_without_a_debug_method_drops_the_text() {
+    let table = Syscall::<Mute>::UPSTREAM;
+    let mut machine = Mute { read: 0 };
+    let mut cpu = asking(number::DEBUG, BASE, 100);
+    assert_eq!(dispatch(&table, &mut machine, &mut cpu), Ok(()));
+    assert_eq!(cpu, asking(number::DEBUG, BASE, 100));
+    // The text is read from the guest in a build that hands it over.
+    let read = if cfg!(feature = "debug") { 100 } else { 0 };
+    assert_eq!(machine.read, read);
+}
+
+/// What the debug call asks of the machine: with the feature, the bytes
+/// of the guest, and then to take them; without it, nothing.
+#[test]
+fn debug_hands_the_text_to_the_machine() {
+    for size in [0, 1, 200, DEBUG_MAX_SIZE] {
+        let mut machine = Recorder::new(2048);
+        let addr = BASE + 16;
+        let mut cpu = asking(number::DEBUG, addr, size);
+        assert_eq!(dispatch(&table(), &mut machine, &mut cpu), Ok(()));
+        // No register is a result.
+        assert_eq!(cpu, asking(number::DEBUG, addr, size));
+
+        let size = size as usize;
+        let text = machine.memory[16..16 + size].to_vec();
+        if cfg!(feature = "debug") {
+            assert_eq!(machine.asked, [Asked::Read(addr, size), Asked::Debug(text)]);
+        } else {
+            assert_eq!(machine.asked, []);
+        }
+    }
+}
+
+/// A text that is too long is refused before any byte of it is read: the
+/// machine is told to stop the guest, and nothing else. Without the
+/// feature there is nothing to refuse.
+#[test]
+fn debug_refuses_a_size_above_its_limit() {
+    for size in [DEBUG_MAX_SIZE + 1, 2048, 0x8000_0000, u32::MAX] {
+        let mut machine = Recorder::new(2048);
+        let mut cpu = asking(number::DEBUG, BASE, size);
+        let result = dispatch(&table(), &mut machine, &mut cpu);
+        assert_eq!(cpu, asking(number::DEBUG, BASE, size));
+        if cfg!(feature = "debug") {
+            assert_eq!(result, Err(Trap::Syscall));
+            assert_eq!(machine.asked, [Asked::Trap(Trap::Syscall, number::DEBUG)]);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(machine.asked, []);
+        }
+    }
+
+    // A text that the machine does not have: the machine refuses it, and
+    // is not handed anything.
+    let mut machine = Recorder::new(64);
+    let mut cpu = asking(number::DEBUG, BASE, 100);
+    let result = dispatch(&table(), &mut machine, &mut cpu);
+    if cfg!(feature = "debug") {
+        assert_eq!(result, Err(Trap::Buffer));
+        assert_eq!(machine.asked, [Asked::Read(BASE, 100)]);
+    } else {
+        assert_eq!(result, Ok(()));
+    }
+}
+
+/// A processor that asks for a call with three arguments.
+fn asking3(number: u32, a0: u32, a1: u32, a2: u32) -> Cpu {
+    let mut cpu = asking(number, a0, a1);
+    cpu.regs[A2] = a2;
+    cpu
+}
+
+/// What the three Keccak-256 calls ask of the machine, in order: the
+/// context is read first, the message in pieces that complete a block,
+/// and one write ends the call.
+#[test]
+fn keccak256_asks_the_machine_for_the_context_first() {
+    use purecrypto::hash::keccak256;
+    const CONTEXT: usize = KECCAK256_CONTEXT_SIZE;
+
+    let mut machine = Recorder::new(4096);
+    let table = table();
+    let (context, message, digest) = (BASE + 8, BASE + 1024, BASE + 600);
+    let text = machine.memory[1024..1524].to_vec();
+    let ask = |machine: &mut Recorder, number: u32, a1: u32, a2: u32| {
+        machine.asked.clear();
+        let mut cpu = asking3(number, context, a1, a2);
+        assert_eq!(dispatch(&table, machine, &mut cpu), Ok(()));
+        // The answer is the whole of `a0`, and nothing else changed.
+        assert_eq!(cpu, asking3(number, 1, a1, a2));
+        machine.asked.clone()
+    };
+
+    let asked = ask(&mut machine, number::KECCAK256_INIT, 5, 6);
+    assert_eq!(
+        asked,
+        [
+            Asked::Read(context, CONTEXT),
+            Asked::Write(context, CONTEXT)
+        ]
+    );
+
+    // 300 bytes on an empty block: two blocks, and 28 bytes that wait.
+    let asked = ask(&mut machine, number::KECCAK256_UPDATE, message, 300);
+    assert_eq!(
+        asked,
+        [
+            Asked::Read(context, CONTEXT),
+            Asked::Read(message, 136),
+            Asked::Read(message + 136, 136),
+            Asked::Read(message + 272, 28),
+            Asked::Write(context, CONTEXT),
+        ]
+    );
+
+    // 200 bytes more: what completes the block comes first.
+    let asked = ask(&mut machine, number::KECCAK256_UPDATE, message + 300, 200);
+    assert_eq!(
+        asked,
+        [
+            Asked::Read(context, CONTEXT),
+            Asked::Read(message + 300, 108),
+            Asked::Read(message + 408, 92),
+            Asked::Write(context, CONTEXT),
+        ]
+    );
+
+    // No byte: the address of the message is not asked for.
+    let asked = ask(&mut machine, number::KECCAK256_UPDATE, 0x1234, 0);
+    assert_eq!(
+        asked,
+        [
+            Asked::Read(context, CONTEXT),
+            Asked::Write(context, CONTEXT)
+        ]
+    );
+
+    // The digest is the one write of a final: the context is not written.
+    let asked = ask(&mut machine, number::KECCAK256_FINAL, digest, 6);
+    assert_eq!(
+        asked,
+        [
+            Asked::Read(context, CONTEXT),
+            Asked::Write(digest, KECCAK256_DIGEST_SIZE)
+        ]
+    );
+    assert_eq!(machine.memory[600..632], keccak256(&text));
+}
+
+/// A context that the calls did not write is refused in the branch that
+/// tells the machine to stop the guest: after the context was read, and
+/// before anything else is.
+#[test]
+fn keccak256_refuses_a_context_in_the_branch_that_stops_the_guest() {
+    for number in [number::KECCAK256_UPDATE, number::KECCAK256_FINAL] {
+        // The memory of the machine is no context.
+        let mut machine = Recorder::new(4096);
+        let before = machine.memory.clone();
+        let mut cpu = asking3(number, BASE, BASE + 1024, 64);
+        let result = dispatch(&table(), &mut machine, &mut cpu);
+        assert_eq!(result, Err(Trap::Syscall));
+        assert_eq!(
+            machine.asked,
+            [
+                Asked::Read(BASE, KECCAK256_CONTEXT_SIZE),
+                Asked::Trap(Trap::Syscall, number)
+            ]
+        );
+        assert_eq!(machine.memory, before);
+        // The answer is no, and the other registers are untouched.
+        assert_eq!(cpu, asking3(number, 0, BASE + 1024, 64));
+    }
+}
+
+/// A buffer that the machine refuses ends the call where it is, with the
+/// trap of the machine: nothing is asked after it.
+#[test]
+fn keccak256_stops_at_the_buffer_that_the_machine_refuses() {
+    use Asked::{Read, Write};
+    const CONTEXT: usize = KECCAK256_CONTEXT_SIZE;
+    let outside = BASE + 4000;
+
+    // The context, for each of the calls.
+    for number in [
+        number::KECCAK256_INIT,
+        number::KECCAK256_UPDATE,
+        number::KECCAK256_FINAL,
+    ] {
+        let mut machine = Recorder::new(4096);
+        let mut cpu = asking3(number, outside, BASE, 8);
+        let result = dispatch(&table(), &mut machine, &mut cpu);
+        assert_eq!(result, Err(Trap::Buffer));
+        assert_eq!(machine.asked, [Read(outside, CONTEXT)]);
+        assert_eq!(cpu, asking3(number, 0, BASE, 8));
+    }
+
+    // A piece of the message: the pieces before it were read, and the
+    // context is not written.
+    let mut machine = Recorder::new(4096);
+    let table = table();
+    let mut cpu = asking3(number::KECCAK256_INIT, BASE, 0, 0);
+    assert_eq!(dispatch(&table, &mut machine, &mut cpu), Ok(()));
+    let before = machine.memory.clone();
+    machine.asked.clear();
+
+    let message = BASE + 4096 - 300;
+    let mut cpu = asking3(number::KECCAK256_UPDATE, BASE, message, 301);
+    let result = dispatch(&table, &mut machine, &mut cpu);
+    assert_eq!(result, Err(Trap::Buffer));
+    assert_eq!(
+        machine.asked,
+        [
+            Read(BASE, CONTEXT),
+            Read(message, 136),
+            Read(message + 136, 136),
+            Read(message + 272, 29),
+        ]
+    );
+    assert_eq!(machine.memory, before);
+    assert_eq!(cpu.regs[A0], 0);
+
+    // A message whose last byte has no address: no piece is asked for.
+    machine.asked.clear();
+    let mut cpu = asking3(number::KECCAK256_UPDATE, BASE, u32::MAX - 9, 11);
+    let result = dispatch(&table, &mut machine, &mut cpu);
+    assert_eq!(result, Err(Trap::Buffer));
+    assert_eq!(machine.asked, [Read(BASE, CONTEXT)]);
+
+    // The digest.
+    machine.asked.clear();
+    let mut cpu = asking3(number::KECCAK256_FINAL, BASE, BASE + 4090, 0);
+    let result = dispatch(&table, &mut machine, &mut cpu);
+    assert_eq!(result, Err(Trap::Buffer));
+    assert_eq!(machine.asked, [Read(BASE, CONTEXT), Write(BASE + 4090, 32)]);
+    assert_eq!(machine.memory, before);
 }

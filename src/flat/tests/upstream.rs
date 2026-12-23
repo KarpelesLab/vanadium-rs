@@ -5,7 +5,7 @@
 //! The flat machine against upstream's C harness.
 //!
 //! `vectors.rs` is what upstream's `mapper_protected.c` left after each
-//! of 247 guest programs: upstream's own, and programs that reach each
+//! of 350 guest programs: upstream's own, and programs that reach each
 //! end of each section with each kind of access, in two layouts. The
 //! machine must leave the same: the same result, cause and code, the
 //! same output, the same registers and program counter, the same memory.
@@ -129,10 +129,14 @@ fn run<T: Table>(set: &Set, case: &Case) -> Ran {
     .run_on::<T>()
 }
 
-/// Upstream's calls, with the result of the send call stored as
-/// upstream's harness stores it when it is built for a 32-bit host: a C
-/// `bool`, which is one byte of `a0`. The three other bytes of `a0` keep
-/// what they held, the address of the buffer.
+/// Upstream's calls, with the result of the send call and of the three
+/// Keccak-256 calls stored as upstream's harness stores it when it is
+/// built for a 32-bit host: a C `bool`, which is one byte of `a0`. The
+/// three other bytes of `a0` keep what they held, the address of the
+/// buffer or of the context.
+///
+/// A Keccak-256 call of upstream stores its yes before it does anything
+/// else, and leaves it there if it then fails.
 pub(super) struct OneByte;
 
 impl Table for OneByte {
@@ -144,10 +148,36 @@ impl Table for OneByte {
             result
         }
 
+        fn hash<M: Machine>(
+            call: fn(&mut M, &mut Cpu) -> Result<(), Trap>,
+            machine: &mut M,
+            cpu: &mut Cpu,
+        ) -> Result<(), Trap> {
+            let addr = cpu.regs[A0];
+            let result = call(machine, cpu);
+            cpu.regs[A0] = addr & !0xff | 1;
+            result
+        }
+
+        fn init<M: Machine>(machine: &mut M, cpu: &mut Cpu) -> Result<(), Trap> {
+            hash(ecall::keccak256_init, machine, cpu)
+        }
+
+        fn update<M: Machine>(machine: &mut M, cpu: &mut Cpu) -> Result<(), Trap> {
+            hash(ecall::keccak256_update, machine, cpu)
+        }
+
+        fn finish<M: Machine>(machine: &mut M, cpu: &mut Cpu) -> Result<(), Trap> {
+            hash(ecall::keccak256_final, machine, cpu)
+        }
+
         Syscall::UPSTREAM
             .into_iter()
             .map(|call| match call.number() {
                 ecall::number::SEND => Syscall::new(ecall::number::SEND, send),
+                ecall::number::KECCAK256_INIT => Syscall::new(call.number(), init),
+                ecall::number::KECCAK256_UPDATE => Syscall::new(call.number(), update),
+                ecall::number::KECCAK256_FINAL => Syscall::new(call.number(), finish),
                 _ => call,
             })
             .collect()
@@ -158,14 +188,42 @@ impl Table for OneByte {
 /// set, the name of the case, and the outcome here, or `None` if it is
 /// the outcome that upstream reports and the difference is in what else
 /// the run left.
-const DIFFERENT: [(usize, &str, Option<Outcome>); 9] = [
-    // The debug call is upstream's, and is not served yet: here it is a
-    // number that the table does not have.
+const DIFFERENT: &[(usize, &str, Option<Outcome>)] = &[
+    // Upstream's harness is built without its `HAS_DEBUG`: its debug call
+    // does nothing, whatever it is given. With the `debug` feature, the
+    // call of this port refuses a text of more than 1023 bytes, and reads
+    // the text from guest memory, which the machine has to have.
+    #[cfg(feature = "debug")]
     (
         0,
-        "system call 1 (debug), with nothing to print",
+        "debug: 1024 bytes",
         Some(Outcome::Trap(Trap::Syscall, 1)),
     ),
+    #[cfg(feature = "debug")]
+    (
+        0,
+        "debug: 0xffffffff bytes",
+        Some(Outcome::Trap(Trap::Syscall, 1)),
+    ),
+    #[cfg(feature = "debug")]
+    (
+        0,
+        "debug: 4 bytes that are not in memory",
+        Some(Outcome::Trap(Trap::Buffer, 0x0001_0028)),
+    ),
+    #[cfg(feature = "debug")]
+    (
+        0,
+        "debug: no byte, nowhere",
+        Some(Outcome::Trap(Trap::Buffer, 0x0001_0028)),
+    ),
+    // Upstream's library absorbs a block of a message where the harness
+    // has it, without a copy through the context, if that is at a host
+    // address that is a multiple of 8. The bytes of the context that no
+    // call reads again are then left from an older block. Here every
+    // byte of the message goes through the context. The digest is the
+    // same.
+    (0, "keccak256: 300 bytes at a multiple of 8", None),
     // Upstream's harness tells a breakpoint by the 32-bit encoding of
     // `ebreak`, and reports `c.ebreak` as an illegal instruction.
     (
@@ -217,6 +275,14 @@ const DIFFERENT: [(usize, &str, Option<Outcome>); 9] = [
         "reverse of 300 bytes, 100 in the data and 200 in the stack",
         None,
     ),
+    // The same for the message of a hash, which the port reads a block
+    // at a time: the message with a block on each side of the two
+    // sections is hashed.
+    (
+        1,
+        "keccak256: a message of 272 bytes, half in the data and half in the stack",
+        Some(Outcome::Exit(7)),
+    ),
 ];
 
 /// The outcome here of a case that is in [`DIFFERENT`].
@@ -224,9 +290,12 @@ fn different(set: usize, case: &Case) -> Option<Outcome> {
     let (_, _, here) = DIFFERENT
         .iter()
         .find(|(in_set, name, _)| *in_set == set && *name == case.name)?;
-    // What upstream reports is an outcome of this port, but for the
-    // cause, which no case of `DIFFERENT` needs.
-    Some(here.unwrap_or(Outcome::Trap(Trap::Buffer, case.code)))
+    Some(here.unwrap_or_else(|| match (case.result, case.cause) {
+        (Run::Exit, _) => Outcome::Exit(case.code),
+        (Run::Trap, 8) => Outcome::Trap(Trap::Buffer, case.code),
+        // No case of `DIFFERENT` needs the other ways a run ends.
+        ended => panic!("{ended:?}"),
+    }))
 }
 
 #[test]
@@ -303,7 +372,7 @@ fn the_vectors_are_what_they_say() {
                 .any(|case| (case.result, case.cause) == (Run::Trap, cause))
         );
     }
-    assert_eq!((SETS[0].cases.len(), SETS[1].cases.len()), (179, 68));
+    assert_eq!((SETS[0].cases.len(), SETS[1].cases.len()), (251, 99));
 }
 
 /// The machine leaves what upstream's harness left, in every case but
@@ -341,6 +410,13 @@ fn the_machine_leaves_what_upstream_leaves() {
                 assert!(a0 & 0xff <= 1, "{name}");
                 expected.regs[A0] = a0 & 0xff;
             }
+            // The same for a Keccak-256 call, whose low byte upstream
+            // sets to 1 before the call can fail: here a call that
+            // failed leaves 0.
+            if let Some((addr, done)) = case.hash_from {
+                assert_eq!(expected.regs[A0], addr & !0xff | 1, "{name}");
+                expected.regs[A0] = u32::from(done);
+            }
             assert_eq!(Left::of(&ran), expected, "{name}");
             same += 1;
         }
@@ -348,7 +424,7 @@ fn the_machine_leaves_what_upstream_leaves() {
     assert_eq!(same, cases - DIFFERENT.len());
 
     // The cases of `DIFFERENT` are cases of the vectors.
-    for (set, name, _) in DIFFERENT {
+    for &(set, name, _) in DIFFERENT {
         assert!(
             SETS[set].cases.iter().any(|case| case.name == name),
             "{name}"
@@ -410,6 +486,43 @@ fn the_differences_are_what_they_say() {
         assert_eq!(ran.arena.section(1)[2048..], buffer[..2048], "{name}");
         assert_eq!(ran.arena.section(2)[..2048], buffer[2048..], "{name}");
     }
+
+    // The message of a hash with a block on each side of the data and
+    // the stack: "abcd" up to the end of the data, "efgh" from the start
+    // of the stack. The digest that the guest sent is that of the 272
+    // bytes.
+    let (set, case) = find(
+        1,
+        "keccak256: a message of 272 bytes, half in the data and half in the stack",
+    );
+    assert_eq!(Left::of_upstream(case).reported.1, 8, "upstream refuses");
+    let ran = run::<Upstream>(set, case);
+    let mut message = [0u8; 272];
+    message[132..140].copy_from_slice(b"abcdefgh");
+    assert_eq!(ran.output, purecrypto::hash::keccak256(&message));
+
+    // The message whose blocks upstream absorbs where they lie: the same
+    // run, the same registers and the same digest, sent by the guest. In
+    // the context, which is in the data, the bytes that wait are the
+    // same, and the bytes after them are those of the last block here.
+    let (set, case) = find(0, "keccak256: 300 bytes at a multiple of 8");
+    let upstream = Left::of_upstream(case);
+    let ran = run::<Upstream>(set, case);
+    let here = Left::of(&ran);
+    assert_eq!(here.reported, upstream.reported);
+    assert_eq!((here.pc, here.regs), (upstream.pc, upstream.regs));
+    assert_eq!(here.output, upstream.output);
+    assert_eq!(here.output, purecrypto::hash::keccak256(&bytes(case.input)));
+    assert_eq!(here.memory[1..], upstream.memory[1..]);
+    assert_ne!(here.memory[0], upstream.memory[0]);
+    let text = bytes(case.input);
+    let block = &ran.arena.section(1)[0x100 + 200..][..136];
+    assert_eq!(block[..28], text[272..]);
+    assert_eq!(block[28..], text[136 + 28..272]);
+    // At an address where upstream copies each block, the context is the
+    // same too: that case is not in `DIFFERENT`.
+    let (_, copied) = find(0, "keccak256: 300 bytes at an odd address");
+    assert_eq!(copied.output, case.output);
 
     // The buffer with an access over both sections stops the guest as
     // upstream does, after the round that came before: the 64 bytes at

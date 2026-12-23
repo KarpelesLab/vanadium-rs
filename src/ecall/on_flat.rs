@@ -18,7 +18,7 @@ use glitchshield::FlowSig;
 
 use crate::cpu::Cpu;
 use crate::cpu::reg::{A0, A1, A2, T0};
-use crate::ecall::{Syscall, debug, keccak256_final, keccak256_init, keccak256_update, number};
+use crate::ecall::Syscall;
 use crate::flat::{Flat, Section, Sections};
 use crate::halt::Outcome;
 use crate::testutil::panic_on_glitch;
@@ -237,8 +237,8 @@ impl Arena {
 
     /// The guest asks for the system call `number` with `args` in `a0` to
     /// `a2`: the guest of [`program`](Self::program) runs on a flat
-    /// machine with the debug call and the three Keccak-256 calls, with
-    /// fuel for exactly its nine instructions.
+    /// machine with upstream's table, with fuel for exactly its nine
+    /// instructions.
     pub fn call(&mut self, number: u32, args: [u32; 3]) -> Called {
         panic_on_glitch();
         self.program(number, args);
@@ -249,12 +249,7 @@ impl Arena {
         cpu.pc = entry;
         let mut output = [0u8; 16];
         let mut text = vec![0u8; 8192];
-        let table = [
-            Syscall::new(number::DEBUG, debug),
-            Syscall::new(number::KECCAK256_INIT, keccak256_init),
-            Syscall::new(number::KECCAK256_UPDATE, keccak256_update),
-            Syscall::new(number::KECCAK256_FINAL, keccak256_final),
-        ];
+        let table = Syscall::UPSTREAM;
 
         let (outcome, debug) = {
             let mut machine = Flat::new(self.lend(), b"", &mut output, &table);

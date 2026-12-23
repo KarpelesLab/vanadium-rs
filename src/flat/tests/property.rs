@@ -33,6 +33,8 @@ use super::upstream::{Left, OneByte, bytes};
 use super::vectors::Run;
 use super::*;
 use crate::cpu::{Op, decode};
+use crate::ecall::keccak_reference::{BLOCK_SIZE, Context};
+use crate::ecall::{DEBUG_MAX_SIZE, KECCAK256_CONTEXT_SIZE};
 
 /// SplitMix64: a seed gives the same guests again.
 struct Rng(u64);
@@ -147,9 +149,6 @@ impl Program {
     }
 }
 
-/// The numbers that upstream serves and this port does not serve yet.
-const NOT_SERVED_YET: [u32; 4] = [1, 10, 11, 12];
-
 /// A guest of at most ten steps, each a few instructions that go for one
 /// part of the perimeter.
 fn guest(rng: &mut Rng, layout: Layout, input: &'static [u8]) -> Guest<'static> {
@@ -159,7 +158,7 @@ fn guest(rng: &mut Rng, layout: Layout, input: &'static [u8]) -> Guest<'static> 
     for _ in 0..1 + rng.below(10) {
         match rng.below(100) {
             // A load or a store.
-            0..22 => {
+            0..19 => {
                 let (base, other) = (reg(rng), reg(rng));
                 program.li(base, address(rng, &layout));
                 if rng.chance(50) {
@@ -178,12 +177,44 @@ fn guest(rng: &mut Rng, layout: Layout, input: &'static [u8]) -> Guest<'static> 
                     )
                 });
             }
+            // A hash: a context that the init call writes, most often
+            // where there is room for one, and what a guest does with a
+            // context. Now and then with another address, where no init
+            // call was made.
+            19..22 => {
+                let context = if rng.chance(70) {
+                    let (base, len) = layout.sections()[1 + rng.below(3) as usize];
+                    let room = (len as u32).saturating_sub(KECCAK256_CONTEXT_SIZE as u32);
+                    base.wrapping_add(rng.pick(&[0, 1, 8, room / 2, room]))
+                } else {
+                    address(rng, &layout)
+                };
+                program.li(A0, context);
+                program.li(T0, 10);
+                program.word(asm::ECALL);
+                for _ in 0..rng.below(4) {
+                    let at = if rng.chance(90) {
+                        context
+                    } else {
+                        address(rng, &layout)
+                    };
+                    program.li(A0, at);
+                    program.li(A1, address(rng, &layout));
+                    if rng.chance(60) {
+                        program.li(A2, size(rng));
+                        program.li(T0, 11);
+                    } else {
+                        program.li(T0, 12);
+                    }
+                    program.word(asm::ECALL);
+                }
+            }
             // A system call.
             22..46 => {
                 let number = match rng.below(20) {
                     0 => rng.next(),
                     1 => rng.pick(&[0, 3, 9, 13, 19, 22, 29, 32, 55, 258]),
-                    _ => rng.pick(&[2, 20, 20, 21, 21, 30, 31, 31]),
+                    _ => rng.pick(&[1, 2, 10, 11, 12, 20, 20, 20, 20, 21, 21, 21, 30, 31, 31, 31]),
                 };
                 program.li(A0, address(rng, &layout));
                 program.li(A1, size(rng));
@@ -439,6 +470,9 @@ struct Next<'n> {
     inst: Option<u32>,
     /// The section has 4 bytes at the program counter.
     whole: bool,
+    /// The 400 bytes at the address in `a0`, if the guest can read them:
+    /// what a Keccak-256 call takes for its context.
+    context: Option<[u8; KECCAK256_CONTEXT_SIZE]>,
 }
 
 /// Runs a guest one instruction at a time, with the calls of `T`. Before
@@ -465,11 +499,14 @@ fn in_steps<T: Table>(guest: &Guest, mut go_on: impl FnMut(&Next) -> bool) -> Op
                 }
                 _ => None,
             };
+            let mut context = [0; KECCAK256_CONTEXT_SIZE];
+            let readable = machine.memory.read(cpu.regs[A0], &mut context) == GsBool::TRUE;
             let next = Next {
                 cpu: &cpu,
                 layout: guest.layout,
                 inst,
                 whole,
+                context: readable.then_some(context),
             };
             if !go_on(&next) {
                 return None;
@@ -497,13 +534,63 @@ fn in_steps<T: Table>(guest: &Guest, mut go_on: impl FnMut(&Next) -> bool) -> Op
 /// The instructions where the machine does not do what upstream's
 /// harness does: the cases of `upstream::DIFFERENT`, and the one of the
 /// interpreter.
-const DIFFERENCES: [&str; 5] = [
+const DIFFERENCES: [&str; 7] = [
     "a 16-bit instruction in the last bytes of a section",
     "c.ebreak",
     "c.jr or c.jalr to an odd address",
-    "a system call that is not served yet",
+    "an update or a final of a hash on a context that this port refuses",
     "a reverse over two sections that touch",
+    "a message of a hash that upstream's harness takes in one piece",
+    "a debug call that the debug feature checks",
 ];
+
+/// Does a Keccak-256 update with these arguments, on a context that both
+/// take, leave here what it leaves on upstream's harness? It does not in
+/// two cases, where the harness has the message as one buffer and the
+/// port reads it a block at a time.
+fn update_differs(layout: &Layout, context: &Context, from: u32, size: u32) -> bool {
+    if size == 0 {
+        return false;
+    }
+    // What completes the block that waits.
+    let first = (BLOCK_SIZE - context.rest()) as u32 % BLOCK_SIZE as u32;
+    if layout.find(from, u64::from(size), false).is_some() {
+        // Upstream's library absorbs a whole block where the harness has
+        // it, if that is at a multiple of 8: the sections of the harness
+        // are, and so are their addresses. The context then keeps other
+        // bytes after those that wait.
+        return size - first.min(size) >= BLOCK_SIZE as u32
+            && from.wrapping_add(first).is_multiple_of(8);
+    }
+    // No section has the message, and the harness refuses it. Here it is
+    // hashed if every piece is in a section: over sections that touch.
+    if u64::from(from) + u64::from(size) > 1 << 32 {
+        return false;
+    }
+    let mut rest = context.rest() as u32;
+    let (mut from, mut left) = (from, size);
+    while left != 0 {
+        let count = left.min(BLOCK_SIZE as u32 - rest);
+        if layout.find(from, u64::from(count), false).is_none() {
+            return false;
+        }
+        from = from.wrapping_add(count);
+        left -= count;
+        rest = (rest + count) % BLOCK_SIZE as u32;
+    }
+    true
+}
+
+/// Is this instruction an update or a final of a hash on a context that
+/// the calls take?
+fn hashes(next: &Next) -> bool {
+    let number = next.cpu.regs[T0];
+    next.inst == Some(asm::ECALL)
+        && (number == ecall::number::KECCAK256_UPDATE || number == ecall::number::KECCAK256_FINAL)
+        && next
+            .context
+            .is_some_and(|bytes| Context::from_bytes(&bytes).is_some())
+}
 
 /// Is this instruction one of [`DIFFERENCES`]? Which one?
 fn differs_from_upstream(next: &Next) -> Option<usize> {
@@ -528,12 +615,34 @@ fn differs_from_upstream(next: &Next) -> Option<usize> {
                         && section(last).is_some()
                         && section(addr) != section(last)
                 });
-            if NOT_SERVED_YET.contains(&number) {
-                Some(3)
-            } else if pieces {
-                Some(4)
-            } else {
-                None
+            // A context that the guest cannot read stops it here as it
+            // does there, before the bytes are looked at.
+            let hash = matches!(
+                number,
+                ecall::number::KECCAK256_UPDATE | ecall::number::KECCAK256_FINAL
+            );
+            let context = match next.context {
+                Some(bytes) if hash => Some(Context::from_bytes(&bytes)),
+                _ => None,
+            };
+            // With the feature, the debug call reads its text; upstream's
+            // harness is built without its `HAS_DEBUG`.
+            let checked = cfg!(feature = "debug")
+                && number == ecall::number::DEBUG
+                && (size > DEBUG_MAX_SIZE
+                    || next.layout.find(addr, u64::from(size), false).is_none());
+            match context {
+                // Upstream's code is not given such a context.
+                Some(None) => Some(3),
+                Some(Some(context))
+                    if number == ecall::number::KECCAK256_UPDATE
+                        && update_differs(&next.layout, &context, size, cpu.regs[A2]) =>
+                {
+                    Some(5)
+                }
+                _ if pieces => Some(4),
+                _ if checked => Some(6),
+                _ => None,
             }
         }
         _ => None,
@@ -577,18 +686,22 @@ fn random_guests_on_upstream() {
         let mut rng = Rng(seed);
         let mut ends = Ends::default();
         let mut same = 0;
+        let mut hashed = 0;
         let mut left_out = [0usize; DIFFERENCES.len()];
         for run in 0..count {
             let guest = guest(&mut rng, layout, input());
             let mut difference = None;
+            let mut calls = 0;
             let ran = in_steps::<OneByte>(&guest, |next| {
                 difference = differs_from_upstream(next);
+                calls += usize::from(hashes(next));
                 difference.is_none()
             });
             let Some(ran) = ran else {
                 left_out[difference.unwrap()] += 1;
                 continue;
             };
+            hashed += calls;
 
             // The case, as `driver run` reads it.
             let mut line = std::format!("{:x} {:x} ", guest.fuel, guest.capacity);
@@ -639,9 +752,11 @@ fn random_guests_on_upstream() {
         drop(to_driver);
         assert!(child.wait().unwrap().success());
         std::println!("{driver}: {same} guests the same, {ends:?}");
+        std::println!("{driver}: {hashed} updates and finals of a hash on a context that is taken");
         for (difference, count) in DIFFERENCES.iter().zip(left_out) {
             std::println!("{driver}: {count} left out for {difference}");
         }
         assert!(same >= count * 4 / 5);
+        assert!(hashed >= count / 100, "{hashed} updates and finals");
     }
 }
