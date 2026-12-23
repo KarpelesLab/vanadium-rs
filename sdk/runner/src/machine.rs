@@ -205,7 +205,7 @@ impl Machine {
     /// As upstream's test VM, the machine takes at most one segment of
     /// code, one of constants and one of data, and does not let the guest
     /// write the first two.
-    pub fn new(image: &Image) -> Result<Self, LoadError> {
+    pub fn new(image: &Image<'_>) -> Result<Self, LoadError> {
         let mut regions: Vec<Region> = Vec::new();
         for segment in &image.segments {
             let kind = match segment.flags {
@@ -220,7 +220,7 @@ impl Machine {
             if segment.mem_size == 0 {
                 return Err(LoadError::EmptySegment);
             }
-            let mut data = segment.data.clone();
+            let mut data = segment.data.to_vec();
             data.resize(segment.mem_size as usize, 0);
             regions.push(Region {
                 kind,
@@ -470,26 +470,34 @@ mod tests {
     const CODE: u32 = 0x1_0000;
     const DATA: u32 = 0x1_0100;
 
-    /// An image of one page of code and one page of data, of which 16
-    /// bytes are in the file.
-    fn image() -> Image {
+    /// The bytes of the data that are in the file.
+    const DATA_BYTES: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+    /// An image of the page of code `code` and of one page of data, of
+    /// which 16 bytes are in the file.
+    fn image_with(code: &[u8; 256]) -> Image<'_> {
         Image {
             entry: CODE,
             segments: vec![
                 Segment {
                     addr: CODE,
                     flags: PF_R | PF_X,
-                    data: vec![0x11; 256],
+                    data: code,
                     mem_size: 256,
                 },
                 Segment {
                     addr: DATA,
                     flags: PF_R | PF_W,
-                    data: (0..16).collect(),
+                    data: &DATA_BYTES,
                     mem_size: 256,
                 },
             ],
         }
+    }
+
+    /// The image, with a page of code that is no program.
+    fn image() -> Image<'static> {
+        image_with(&[0x11; 256])
     }
 
     /// Makes the system call `number` with the arguments `args`, and
@@ -531,7 +539,7 @@ mod tests {
     #[test]
     fn segments_that_are_refused() {
         let mut twice = image();
-        twice.segments.push(twice.segments[1].clone());
+        twice.segments.push(twice.segments[1]);
         assert_eq!(
             Machine::new(&twice).unwrap_err(),
             LoadError::DuplicateSegment(PF_R | PF_W)
@@ -545,18 +553,18 @@ mod tests {
         );
 
         let mut empty = image();
-        empty.segments[1].data.clear();
+        empty.segments[1].data = &[];
         empty.segments[1].mem_size = 0;
         assert_eq!(Machine::new(&empty).unwrap_err(), LoadError::EmptySegment);
     }
 
     #[test]
     fn fetch_from_the_code_only() {
-        let mut image = image();
         // c.nop, nop, and the first half of a nop at the end of the code.
-        image.segments[0].data[..6].copy_from_slice(&[0x01, 0x00, 0x13, 0x00, 0x00, 0x00]);
-        image.segments[0].data[254..].copy_from_slice(&[0x13, 0x00]);
-        let machine = Machine::new(&image).unwrap();
+        let mut code = [0x11; 256];
+        code[..6].copy_from_slice(&[0x01, 0x00, 0x13, 0x00, 0x00, 0x00]);
+        code[254..].copy_from_slice(&[0x13, 0x00]);
+        let machine = Machine::new(&image_with(&code)).unwrap();
         assert_eq!(machine.fetch(CODE), Some(0x0001));
         assert_eq!(machine.fetch(CODE + 2), Some(0x0000_0013));
         assert_eq!(machine.fetch(CODE + 252), Some(0x1111));

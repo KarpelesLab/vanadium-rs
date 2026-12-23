@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Runs a guest of the SDK, or of upstream's C SDK, on the interpreter of
-//! `vanadium_rs`: a loader of ELF files and a machine on flat memory, with
-//! the system calls served here.
+//! `vanadium_rs`: a machine on flat memory, with the system calls served
+//! here. The ELF file of the guest is read by the loader of the host
+//! crate, [`elf`], which this crate gives under its own name.
 //!
 //! This is test equipment. The machine is that of upstream's test VM,
 //! `vm/tests/vm.c`: same memory map, same system calls, same rules for
@@ -17,9 +18,10 @@
 //! output of upstream's test VM: `../tools/compare-upstream.sh` compares
 //! the two.
 
-pub mod elf;
 pub mod keccak;
 pub mod machine;
+
+pub use vanadium_rs_host::elf;
 
 pub use elf::{ElfError, Image, Segment};
 pub use machine::{End, LoadError, Machine, Output, Results};

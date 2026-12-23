@@ -37,7 +37,8 @@ fn run(args: &[String]) -> Result<(End, u64), Box<dyn std::error::Error>> {
     if data.len() > 2 {
         return Err("at most two data files".into());
     }
-    let image = Image::parse(&fs::read(program)?)?;
+    let file = fs::read(program)?;
+    let image = Image::parse(&file)?;
     let mut machine = Machine::new(&image)?;
     for path in data {
         machine.feed_message(&fs::read(path)?);

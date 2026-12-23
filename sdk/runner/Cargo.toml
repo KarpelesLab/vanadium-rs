@@ -10,10 +10,15 @@ publish = false
 
 [dependencies]
 vanadium-rs = { path = "../.." }
+# The loader of ELF files. In the tests: the packager, the page server and
+# the software platform of the device, for the guests as applications.
+vanadium-rs-host = { path = "../../host" }
 
 [dev-dependencies]
 # Keccak-256, to check the digests of the system call. Tests only.
 purecrypto = { version = "0.10", default-features = false, features = ["hash"] }
+# The flow signature that the pager of the device records its start in.
+glitchshield = "0.2"
 
 [lints.rust]
 unsafe_code = "forbid"

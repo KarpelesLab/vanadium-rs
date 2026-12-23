@@ -5,26 +5,18 @@
 //! The example guests of the SDK, built for the guest target and run on
 //! the interpreter.
 //!
-//! The first test that needs a guest builds them all, with cargo, into the
-//! directory that cargo gives integration tests inside the build
-//! directory. Without the Rust target `riscv32imc-unknown-none-elf`, these
-//! tests are ignored, and the harness says why: the build script of this
-//! crate looks for the target. `cargo test -- --ignored` runs them all the
+//! The first test that needs a guest builds them all: see `common`.
+//! Without the Rust target `riscv32imc-unknown-none-elf`, these tests are
+//! ignored, and the harness says why: the build script of this crate
+//! looks for the target. `cargo test -- --ignored` runs them all the
 //! same.
 
-use std::env;
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Mutex, OnceLock, PoisonError};
+mod common;
 
+use common::{Build, GUESTS, elf_of, image, image_of, pattern};
 use vanadium_rs::cpu::Trap;
 use vanadium_rs_sdk_runner::elf::{PF_R, PF_W, PF_X};
 use vanadium_rs_sdk_runner::{End, Image, Machine, Output, Results};
-
-/// The target of a guest.
-const TARGET: &str = "riscv32imc-unknown-none-elf";
 
 /// More instructions than any of the guests runs: the longest run, that
 /// of the allocation guest, takes fewer than 300 000.
@@ -39,100 +31,12 @@ const CODE_ADDR: u32 = 0x1_0000;
 /// Where the data of a guest is linked.
 const DATA_ADDR: u32 = 0x2_0000;
 
-/// Every example guest.
-const GUESTS: [&str; 9] = [
-    "hello",
-    "echo",
-    "keccak",
-    "alloc",
-    "debug",
-    "fault_panic",
-    "fault_illegal",
-    "fault_store",
-    "fault_load",
-];
-
-/// A build of the guests.
-#[derive(Clone, Copy)]
-enum Build {
-    /// With the default features.
-    Default,
-    /// With the feature `panic-message`.
-    PanicMessage,
-}
-
-/// Builds the guests with cargo, and returns the directory of the ELF
-/// files. A build that fails is a failure of the test, not a skip.
-fn build(build: Build) -> PathBuf {
-    let guests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../guests");
-    let (name, features): (&str, &[&str]) = match build {
-        Build::Default => ("default", &[]),
-        Build::PanicMessage => ("panic-message", &["--features", "panic-message"]),
-    };
-    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("guests")
-        .join(name);
-
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let mut command = Command::new(cargo);
-    command
-        .current_dir(&guests)
-        .args(["build", "--release", "--target", TARGET])
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .args(features)
-        // The guests are built as their own project says, not with the
-        // flags of the host build that runs this test.
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_RUSTFLAGS");
-    let output = command.output().expect("cargo runs");
-    assert!(
-        output.status.success(),
-        "the build of the guests failed:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    target_dir.join(TARGET).join("release")
-}
-
-/// The directory of the ELF files of a build, which is made once, and
-/// one build at a time.
-fn built(which: Build) -> &'static Path {
-    static BUILDING: Mutex<()> = Mutex::new(());
-    static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
-    static PANIC_MESSAGE: OnceLock<PathBuf> = OnceLock::new();
-    let cell = match which {
-        Build::Default => &DEFAULT,
-        Build::PanicMessage => &PANIC_MESSAGE,
-    };
-    cell.get_or_init(|| {
-        let _one_at_a_time = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
-        build(which)
-    })
-}
-
-/// The ELF file of a guest.
-fn elf_of(which: Build, guest: &str) -> Vec<u8> {
-    let path = built(which).join(guest);
-    fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-/// The image of a guest.
-fn image_of(which: Build, guest: &str) -> Image {
-    Image::parse(&elf_of(which, guest)).unwrap_or_else(|e| panic!("{guest}: {e}"))
-}
-
-/// The image of a guest of the default build.
-fn image(guest: &str) -> Image {
-    image_of(Build::Default, guest)
-}
-
 /// Runs `image` on a machine that `feed` prepared, once for each way a
 /// machine writes the results of the system calls. The guest has to do
 /// the same every time: the same end, the same output, the same calls,
 /// after as many instructions. Returns how it ended, and the machine
 /// after it.
-fn run_fed(image: &Image, feed: impl Fn(&mut Machine)) -> (End, Machine) {
+fn run_fed(image: &Image<'_>, feed: impl Fn(&mut Machine)) -> (End, Machine) {
     let [first, others @ ..] = Results::ALL.map(|results| {
         let mut machine = Machine::new(image).expect("the image is loaded");
         machine.results = results;
@@ -151,12 +55,12 @@ fn run_fed(image: &Image, feed: impl Fn(&mut Machine)) -> (End, Machine) {
 }
 
 /// Runs `image` with `input` as what the host gives.
-fn run(image: &Image, input: &[u8]) -> (End, Machine) {
+fn run(image: &Image<'_>, input: &[u8]) -> (End, Machine) {
     run_fed(image, |machine| machine.feed(input))
 }
 
 /// Runs `image` with one message for the guest to receive.
-fn run_with_message(image: &Image, message: &[u8]) -> (End, Machine) {
+fn run_with_message(image: &Image<'_>, message: &[u8]) -> (End, Machine) {
     run_fed(image, |machine| machine.feed_message(message))
 }
 
@@ -183,11 +87,6 @@ fn hex(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hexadecimal"))
         .collect()
-}
-
-/// A message of `len` bytes that does not repeat with a page or a block.
-fn pattern(len: usize) -> Vec<u8> {
-    (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
 }
 
 #[test]
@@ -307,7 +206,7 @@ const KECCAK_MILLION_A: &str = "fadae6b49f129bbb812be8407b7b2894f34aecf6dbd1f9b0
 
 /// Runs the keccak guest on `message`, checks how it called the machine,
 /// and returns the digest it sent.
-fn keccak_guest(image: &Image, message: &[u8]) -> Vec<u8> {
+fn keccak_guest(image: &Image<'_>, message: &[u8]) -> Vec<u8> {
     let (end, machine) = run_with_message(image, message);
     assert_eq!(end, End::Exit(0));
     // The guest hashes 100 bytes at a time.
@@ -485,7 +384,7 @@ fn panic_message_build_runs_the_other_guests() {
 
 /// The address of the instruction that stopped the guest, which is in its
 /// code.
-fn stopped_by(image: &Image, expected: Trap) -> u32 {
+fn stopped_by(image: &Image<'_>, expected: Trap) -> u32 {
     let (end, machine) = run(image, &[]);
     let End::Stopped { trap, pc } = end else {
         panic!("the guest was not stopped: {end:?}");
@@ -590,9 +489,9 @@ fn hello_has_no_panic_machinery() {
     for which in [Build::Default, Build::PanicMessage] {
         let file = elf_of(which, "hello");
         for name in ["panic", "fmt"] {
-            assert!(!mentions(&file, name), "{name}");
+            assert!(!mentions(file, name), "{name}");
         }
-        let image = Image::parse(&file).unwrap();
+        let image = Image::parse(file).unwrap();
         assert_eq!(image.segments.len(), 1);
         assert_eq!(image.segments[0].data.len(), 256);
     }
@@ -600,9 +499,9 @@ fn hello_has_no_panic_machinery() {
     // The files do have the names of their symbols: a guest that panics
     // has the handler, and the formatting code with the feature only.
     let plain = elf_of(Build::Default, "fault_panic");
-    assert!(mentions(&plain, "panicking"));
-    assert!(!mentions(&plain, "core3fmt"));
+    assert!(mentions(plain, "panicking"));
+    assert!(!mentions(plain, "core3fmt"));
     let message = elf_of(Build::PanicMessage, "fault_panic");
-    assert!(mentions(&message, "panicking"));
-    assert!(mentions(&message, "core3fmt"));
+    assert!(mentions(message, "panicking"));
+    assert!(mentions(message, "core3fmt"));
 }
