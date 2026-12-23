@@ -1,0 +1,8 @@
+# Build output, when a build directory is not given.
+target/
+# The lock files of the two crates are not committed, as the root
+# .gitignore says for the whole repository.
+Cargo.lock
+# Links to the sources of the root crate, made by the runner: see
+# firmware/Cargo.toml.
+/firmware/vanadium-rs/
