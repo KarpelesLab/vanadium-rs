@@ -4,4 +4,6 @@
 
 //! Guest memory in pages that the host keeps: the session keys, the page
 //! cache, and the request and commit of a page. Not ported yet (roadmap,
-//! milestone 5).
+//! milestone 5): the keys are there.
+
+mod keys;
