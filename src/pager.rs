@@ -207,6 +207,8 @@ use crate::wire::{
 mod cache;
 mod keys;
 mod sections;
+#[cfg(test)]
+mod tests;
 
 use cache::{Caches, FREE, Lfsr};
 use keys::Keys;
