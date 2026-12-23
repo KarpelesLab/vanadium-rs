@@ -205,6 +205,10 @@ impl Termination for i32 {
 macro_rules! entry {
     ($main:path) => {
         const _: () = {
+            // SAFETY: `main` is the symbol that the entry point of the
+            // SDK calls, as a C function without argument that returns
+            // 32 bits, which this is. Nothing else defines it: a guest
+            // links no C library, and a program has one `entry!`.
             #[unsafe(export_name = "main")]
             extern "C" fn vanadium_main() -> u32 {
                 $crate::Termination::exit_code($main())
