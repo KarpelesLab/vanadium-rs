@@ -1,0 +1,16 @@
+[package]
+name = "vanadium-rs-sdk-runner"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Runs the example guests of the vanadium-rs SDK on the interpreter, over flat memory, with the system calls of upstream's test VM."
+repository = "https://github.com/KarpelesLab/vanadium-rs"
+publish = false
+
+[dependencies]
+vanadium-rs = { path = "../.." }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

@@ -1,7 +1,11 @@
 # The guest SDK is a project of its own, with its own build directory: it
 # is not a member of the workspace of the main package, which excludes
-# `sdk`.
+# `sdk`. Its workspace has the SDK and the runner of the example guests.
+# The guests themselves (`guests/`) are one more project: they only build
+# for the guest, with their own profile.
 [workspace]
+members = ["runner"]
+exclude = ["guests"]
 
 [package]
 name = "vanadium-rs-sdk"
