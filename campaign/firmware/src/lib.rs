@@ -1,4 +1,4 @@
-// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/lib.rs: unchanged
+// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/lib.rs: the modules and the helpers of the Merkle images (`input`, `accept`, `refuse`, `Slot`, `unavailable`), at the end, are new
 // Copyright the glitchshield (Rust) contributors.
 // SPDX-License-Identifier: Apache-2.0
 
@@ -7,9 +7,14 @@
 #![no_std]
 
 pub mod abi;
+pub mod plain;
+pub mod platform;
+pub mod request;
 pub mod selftest_algo;
 
 use core::arch::{asm, global_asm};
+use core::cell::{Cell, UnsafeCell};
+use core::mem::MaybeUninit;
 use core::ptr;
 
 use abi::*;
@@ -231,3 +236,87 @@ _trap:
     .size _trap, . - _trap
 "#
 );
+
+// --- vanadium-rs: the Merkle images ------------------------------------
+
+/// The input registers as one buffer: the state of the tree and the
+/// request of the host (see `abi.rs`).
+#[inline(always)]
+pub fn input() -> &'static [u8; INPUT_LEN] {
+    // SAFETY: the `INPUT_LEN` input registers are always readable, hold
+    // the same bytes for the whole run and are never written: nothing
+    // else refers to them.
+    unsafe { &*(MMIO_PIN as usize as *const [u8; INPUT_LEN]) }
+}
+
+/// The caller of the tree goes on: the action of a Merkle image, with the
+/// command word in the code. Inlined into its caller, as [`unlock`].
+#[inline(always)]
+pub fn accept() {
+    unlock()
+}
+
+/// [`accept`] with a command word that the caller supplies, typically
+/// unsealed from its flow signature.
+#[inline(always)]
+pub fn accept_with(word: u32) {
+    unlock_with(word)
+}
+
+/// The caller of the tree refuses the request.
+#[inline(always)]
+pub fn refuse() {
+    report_locked()
+}
+
+/// What the firmware has no device for: the core stops. Not a panic: no
+/// message, no unwinding, nothing of `core::panicking`.
+pub fn unavailable() -> ! {
+    loop {
+        // SAFETY: the simulator reports `ebreak` (RV32) / `bkpt` (Thumb)
+        // as a crash.
+        #[cfg(target_arch = "riscv32")]
+        unsafe {
+            asm!("ebreak")
+        }
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            asm!("bkpt 0")
+        }
+    }
+}
+
+/// RAM for the trusted state of an image, as a `static`: the runner finds
+/// it by its symbol (`STATE`) and reads it when the run has ended,
+/// whatever a fault did to the stack pointer.
+pub struct Slot<T> {
+    taken: Cell<bool>,
+    value: UnsafeCell<MaybeUninit<T>>,
+}
+
+// SAFETY: the firmware has one thread and no interrupt handler.
+unsafe impl<T> Sync for Slot<T> {}
+
+impl<T> Slot<T> {
+    /// An empty slot.
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            taken: Cell::new(false),
+            value: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    /// Stores `value` and lends it for the rest of the run. `None` the
+    /// second time: the slot is lent once, which is what makes the
+    /// exclusive reference out of a shared one sound.
+    #[allow(clippy::mut_from_ref)]
+    pub fn put(&'static self, value: T) -> Option<&'static mut T> {
+        if self.taken.replace(true) {
+            return None;
+        }
+        // SAFETY: `taken` was false, so this is the only reference to the
+        // content that was ever made; it is written before it is lent.
+        Some(unsafe { (*self.value.get()).write(value) })
+    }
+}

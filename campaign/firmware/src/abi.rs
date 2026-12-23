@@ -1,4 +1,4 @@
-// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/abi.rs: unchanged
+// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/abi.rs: the input is 256 bytes instead of 8; the input of the Merkle images, at the end, is new
 // Contract between the victim firmware and the simulator. This file is
 // compiled into both (the runner includes it with `#[path]`), so it must
 // stay `no_std` and dependency-free.
@@ -15,8 +15,8 @@ pub const RAM_SIZE: u32 = 8 * 1024;
 /// [`INPUT_LEN`] read-only byte registers: what the "user" (the attacker)
 /// sends. The first [`PIN_LEN`] bytes are the PIN in the PIN scenarios.
 pub const MMIO_PIN: u32 = 0x1000_0000;
-/// Number of input bytes.
-pub const INPUT_LEN: usize = 8;
+/// Number of input bytes: room for the request of a Merkle image.
+pub const INPUT_LEN: usize = 256;
 /// The action register: writing one of the action words ([`ACTIONS`])
 /// here is an action of the device that the simulator can see. Writing
 /// [`UNLOCK_MAGIC`] is the protected action of the PIN scenarios. A run
@@ -126,3 +126,44 @@ pub const DUMMY_KEY: [u8; 8] = [0x27, 0x4A, 0xED, 0x0D, 0xFC, 0x77, 0xCF, 0x31];
 pub const NEW_SESSION: [u8; 8] = [0x44, 0x1B, 0xCF, 0x43, 0x02, 0x21, 0xDB, 0x80];
 /// Select scenario: the session key that stays when it is wrong.
 pub const OLD_SESSION: [u8; 8] = [0xB2, 0xD5, 0x2A, 0x26, 0x9D, 0xBE, 0xD4, 0x82];
+
+// --- vanadium-rs: the Merkle images ------------------------------------
+//
+// A Merkle image is given the state of the anti-replay tree and one
+// request of the host, on the input registers:
+//
+//   IN_ROOT   32 bytes   root of the tree
+//   IN_SIZE    4 bytes   number of entries, little-endian
+//   IN_LAST    8 bytes   last entry: address, counter
+//   IN_ENTRY   8 bytes   the entry of the request
+//   IN_NEW     8 bytes   update: the entry that replaces it
+//   IN_COUNT   1 byte    number of proof nodes
+//   IN_NODES             the nodes: a side byte and a digest each
+//
+// The first three are what the signed manifest, or the operations before
+// this one, left in the device: they are trusted. The others are the
+// host's, and so the attacker's.
+
+/// Root of the tree.
+pub const IN_ROOT: usize = 0;
+/// Number of entries.
+pub const IN_SIZE: usize = 32;
+/// Last entry.
+pub const IN_LAST: usize = 36;
+/// The entry to verify, the entry to insert, or the entry to replace.
+pub const IN_ENTRY: usize = 44;
+/// Update: the entry that replaces [`IN_ENTRY`].
+pub const IN_NEW: usize = 52;
+/// Number of proof nodes.
+pub const IN_COUNT: usize = 60;
+/// The proof nodes.
+pub const IN_NODES: usize = 61;
+/// Size of a proof node: its side, then its digest.
+pub const NODE_LEN: usize = 33;
+/// Most nodes that a request can carry.
+pub const MAX_NODES: usize = (INPUT_LEN - IN_NODES) / NODE_LEN;
+
+/// The action of a Merkle image: its caller goes on as if the tree had
+/// answered yes (the page is current, the commit is recorded). It is the
+/// first action word.
+pub const ACT_ACCEPT: u32 = UNLOCK_MAGIC;

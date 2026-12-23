@@ -1,4 +1,4 @@
-// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/bin/selftest.rs: unchanged
+// From glitchshield's campaign firmware (KarpelesLab, Apache-2.0), campaign/firmware/src/bin/selftest.rs: the name of the firmware crate
 // Copyright the glitchshield (Rust) contributors.
 // SPDX-License-Identifier: Apache-2.0
 
@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use glitchshield_campaign_firmware::{debug_word, exit, pin_byte, selftest_algo};
+use vanadium_campaign_firmware::{debug_word, exit, pin_byte, selftest_algo};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main() -> ! {

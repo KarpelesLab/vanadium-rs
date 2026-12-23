@@ -1,0 +1,109 @@
+[package]
+name = "vanadium-campaign-firmware"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Bare-metal RV32 / ARMv6-M victim firmware for the vanadium-rs fault-injection campaign"
+
+# A project of its own: not a member of the workspace of the root crate,
+# whose `cargo test` never builds this.
+#
+# `vanadium-rs` is not a member either, although it is reached through
+# this directory (see below): it is the root of its own workspace.
+[workspace]
+exclude = ["vanadium-rs"]
+
+[dependencies]
+# The crate under test, through a directory of links inside this crate
+# and not as `../..`: cargo hashes the absolute path of a dependency that
+# lies outside the workspace root into its symbol names, and the names
+# decide the order of the functions in `.text`. With the links the image
+# is the same from one checkout directory to another, and so are the
+# fault counts.
+#
+# The directory holds links to the manifest, the sources and the README
+# of the root crate. It is not checked in: the campaign runner creates it
+# before it builds. To build this crate by hand, run the runner once
+# first.
+vanadium-rs = { path = "vanadium-rs" }
+# The countermeasures, as the callers of the tree use them.
+glitchshield = "0.2"
+# SHA-256 of the software platform.
+purecrypto = { version = "0.10", default-features = false, features = ["hash"] }
+
+[features]
+# The sanity check of the gate: the caller in `verify_protected` takes the
+# answer of the tree as a `bool` and decides on one branch. The campaign
+# must see it (see the README, "Is the gate alive?"). Never set otherwise.
+weakened = []
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[[bin]]
+name = "verify_plain"
+test = false
+bench = false
+
+[[bin]]
+name = "verify_protected"
+test = false
+bench = false
+
+[[bin]]
+name = "verify_sealed"
+test = false
+bench = false
+
+[[bin]]
+name = "insert_plain"
+test = false
+bench = false
+
+[[bin]]
+name = "insert_protected"
+test = false
+bench = false
+
+[[bin]]
+name = "insert_sealed"
+test = false
+bench = false
+
+[[bin]]
+name = "update_plain"
+test = false
+bench = false
+
+[[bin]]
+name = "update_protected"
+test = false
+bench = false
+
+[[bin]]
+name = "update_sealed"
+test = false
+bench = false
+
+[[bin]]
+name = "selftest"
+test = false
+bench = false
+
+# The runner overrides opt-level and lto through CARGO_PROFILE_RELEASE_*
+# to sweep several configurations. `lto = false` is cargo's default and
+# keeps the functions of the crate and of the library as separate
+# symbols, which lets the runner attribute a successful fault to one of
+# them.
+[profile.release]
+opt-level = 3
+lto = false
+panic = "abort"
+debug = "line-tables-only"
+overflow-checks = false
+
+[profile.dev]
+panic = "abort"
