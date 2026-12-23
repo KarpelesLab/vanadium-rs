@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
-description = "Host side of vanadium-rs, for tests and simulation: a software platform, the application packager and the page server."
+description = "Host side of vanadium-rs, for tests and simulation: a software platform, the loader of ELF files, the application packager, the page server, and the command-line tool vanadium-host."
 repository = "https://github.com/KarpelesLab/vanadium-rs"
 # Not published: this is the simulator and test bench of the repository.
 publish = false
