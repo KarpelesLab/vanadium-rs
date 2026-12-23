@@ -363,7 +363,7 @@ fn the_test_data_is_what_upstream_generates() {
     std::fs::create_dir_all(&fresh).unwrap();
     let vectors = programs.join("vectors");
     execute(&vectors, &["packages", fresh.to_str().unwrap()]);
-    for id in ["alloc8k", "echo", "raw", "upstream-only"] {
+    for id in ["alloc8k", "echo", "raw", "raw-odd", "upstream-only"] {
         let path = fresh.join(format!("trace-{id}.txt"));
         execute(&vectors, &["trace", id, path.to_str().unwrap()]);
     }
@@ -374,7 +374,7 @@ fn the_test_data_is_what_upstream_generates() {
         .filter(|name| name.ends_with(".txt"))
         .collect();
     checked_in.sort();
-    assert_eq!(checked_in.len(), 10);
+    assert_eq!(checked_in.len(), 11);
     for name in &checked_in {
         let ours = std::fs::read(testdata().join(name)).unwrap();
         let theirs = std::fs::read(fresh.join(name)).unwrap();

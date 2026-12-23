@@ -50,6 +50,7 @@ must not rewrite their line endings.
 | `trace-alloc8k.txt` | `alloc8k` | upstream's VM, from the manifest request to the exit | 132 |
 | `trace-echo.txt` | `echo`, fed 400 bytes | upstream's VM, from the manifest request to the exit | 12 |
 | `trace-raw.txt` | `five` | `vectors.c`: every command, at the edge of each check of the host | 215 |
+| `trace-raw-odd.txt` | `odd` | `vectors.c`: a page of code and a page of data at the same address | 13 |
 | `trace-upstream-only.txt` | `five` | `vectors.c`: the requests that upstream's host answers and the port refuses (see `PageServer::handle`) | 4 |
 
 The run of `alloc100k` (1 604 exchanges, 1.7 MB) is not kept here: the test

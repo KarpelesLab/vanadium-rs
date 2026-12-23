@@ -13,7 +13,7 @@ mod common;
 use common::{Event, PackageData, Trace, testdata};
 use vanadium_rs::platform::TransportError;
 use vanadium_rs::proof::Entry;
-use vanadium_rs::wire::{MAX_RESPONSE_SIZE, Request};
+use vanadium_rs::wire::{MAX_RESPONSE_SIZE, PAGE_RESPONSE_SIZE, Request};
 use vanadium_rs_host::server::PageServer;
 
 /// Loads a session and the package that upstream served it from.
@@ -133,6 +133,30 @@ fn every_command_and_every_refusal() {
     }
     assert_eq!(server.tree().entries(), expected.entries());
     assert_eq!(server.tree().root(), expected.root());
+}
+
+/// A page of code and a page of data at the same address, which upstream's
+/// packager accepts: the host serves the first that it stored, the page
+/// of code, and refuses to commit it.
+#[test]
+fn two_pages_at_one_address() {
+    let (trace, package) = session("raw-odd");
+    let at_zero: Vec<_> = package.pages.iter().filter(|page| page.addr == 0).collect();
+    assert_eq!(at_zero.len(), 2);
+    assert!(at_zero[0].read_only && !at_zero[1].read_only);
+
+    let exchanges: Vec<_> = trace.exchanges().collect();
+    assert_eq!(exchanges.len(), 13);
+    // Address 0 is served without a proof, and its commit is refused.
+    assert_eq!(exchanges[0].1.map(<[u8]>::len), Some(PAGE_RESPONSE_SIZE));
+    assert_eq!(exchanges[0].1.unwrap()[..256], package.spec.code[..256]);
+    assert_eq!(exchanges[4].1, None);
+
+    let server = trace.replay(&package);
+
+    // Three pages of data, and two that the requests created.
+    assert_eq!(server.tree().len(), 5);
+    assert_eq!(server.page(0).unwrap().mac[..], at_zero[0].mac[..]);
 }
 
 /// The requests that upstream's host answers and the server refuses: the

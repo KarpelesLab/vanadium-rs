@@ -33,7 +33,7 @@ fi
 
 "$build/vectors" packages "$output"
 # One process for each session: upstream's VM keeps its state in statics.
-for id in alloc8k echo raw upstream-only; do
+for id in alloc8k echo raw raw-odd upstream-only; do
     "$build/vectors" trace "$id" "$output/trace-$id.txt"
 done
 echo "wrote $output"

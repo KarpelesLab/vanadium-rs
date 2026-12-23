@@ -16,7 +16,7 @@
  *       every exchange of one session with upstream's host, request and
  *       response, and the state of the host at the end. A session is a
  *       run of upstream's VM (alloc100k, alloc8k, echo) or a list of
- *       requests written here (raw, upstream-only).
+ *       requests written here (raw, raw-odd, upstream-only).
  *
  * The formats are described in host/testdata/README.md.
  *
@@ -870,6 +870,28 @@ static void session_raw(struct hsm_app *app)
 }
 
 /*
+ * Requests to the host of `odd`, where a page of code and a page of data
+ * have the same address: which of the two the host serves and commits.
+ */
+static void session_raw_odd(struct hsm_app *app)
+{
+    (void)app;
+    ask_page("address 0: a page of code and a page of data", 0, DEVICE_CAP);
+    ask_page("address 0x100: the same", PAGE_SIZE, DEVICE_CAP);
+    ask_page("the page of data that is alone at its address", 0xffffff00u, DEVICE_CAP);
+    ask_page("address 0, room for a page without a proof", 0, sizeof(struct page_response_s));
+    ask_commit("commit at address 0", 0, 1, DEVICE_CAP);
+    ask_commit("commit at address 0x100", PAGE_SIZE, 1, DEVICE_CAP);
+    ask_commit("commit of the page of data that is alone", 0xffffff00u, 1, DEVICE_CAP);
+    ask_commit("new page after the data: a tree of 4", 2 * PAGE_SIZE, 1, DEVICE_CAP);
+    ask_commit("new page before the data: a tree of 5", 0xfffffe00u, 1, DEVICE_CAP);
+    ask_page("address 0 again", 0, DEVICE_CAP);
+    ask_page("the page of data that is alone, again", 0xffffff00u, DEVICE_CAP);
+    ask_page("the page after the data", 2 * PAGE_SIZE, DEVICE_CAP);
+    ask_page("the page before the data", 0xfffffe00u, DEVICE_CAP);
+}
+
+/*
  * What upstream's host answers and the port refuses: the requests that
  * upstream's device never sends, and that the parser of the port does
  * not take. See PageServer::handle.
@@ -897,9 +919,12 @@ static void write_trace(const char *id, const char *path)
     struct hsm_app *app;
     const char *package = id;
     int raw = strcmp(id, "raw") == 0, upstream_only = strcmp(id, "upstream-only") == 0;
+    int raw_odd = strcmp(id, "raw-odd") == 0;
 
     if (raw || upstream_only) {
         package = "five";
+    } else if (raw_odd) {
+        package = "odd";
     }
     spec_by_id(package, &spec);
     app = hsm_sim_create(&spec);
@@ -912,6 +937,8 @@ static void write_trace(const char *id, const char *path)
     fprintf(trace, "package: %s\n", package);
     if (raw) {
         session_raw(app);
+    } else if (raw_odd) {
+        session_raw_odd(app);
     } else if (upstream_only) {
         session_upstream_only(app);
     } else if (strcmp(id, "echo") == 0) {
