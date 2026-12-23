@@ -13,6 +13,7 @@ pub mod ecall;
 pub mod flat;
 pub mod halt;
 pub mod merkle;
+pub mod pager;
 pub mod platform;
 pub mod proof;
 pub mod wire;

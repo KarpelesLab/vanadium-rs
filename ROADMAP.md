@@ -5,7 +5,7 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0, 1, 3 and 4 are done; 2, 6 and 8 are in progress.**
+Status: **milestones 0, 1, 3 and 4 are done; 2, 5, 6, 7 and 8 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
@@ -14,9 +14,9 @@ Status: **milestones 0, 1, 3 and 4 are done; 2, 6 and 8 are in progress.**
 | 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | in progress |
 | 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
 | 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
-| 5 | [Streaming VM](#5-streaming-vm) | not started |
+| 5 | [Streaming VM](#5-streaming-vm) | in progress |
 | 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | in progress |
-| 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | not started |
+| 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | in progress |
 | 8 | [Fault-injection evidence](#8-fault-injection-evidence) | in progress |
 | 9 | [Towards 0.1](#9-towards-01) | not started |
 
