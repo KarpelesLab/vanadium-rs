@@ -1,0 +1,557 @@
+// Copyright the vanadium-rs contributors.
+// Rust port of ph-vanadium by ZKNox (see NOTICE).
+// SPDX-License-Identifier: Apache-2.0
+
+//! The tree of the device against the full tree of the host: the device,
+//! which keeps a root, a size and the last entry, accepts what the full
+//! tree agrees with and nothing else.
+//!
+//! # The session
+//!
+//! A full tree ([`Tree`]) is filled with some entries, and a
+//! [`MerkleTree`] is made of its root, its size and its last entry, as a
+//! manifest would give them. The input is then a list of the three
+//! operations of the device, each on an entry of the full tree with the
+//! proof that the full tree gives for it, or with an entry and a proof
+//! that the input spoils: see [`Operation`] and [`SPOILS`].
+//!
+//! # What is checked
+//!
+//! * `verify_proof` and `update` accept exactly when the leaf hash of
+//!   the entry, combined with the nodes of the proof, gives the root of
+//!   the full tree: this is computed here, from the documentation. The
+//!   only proof that does is the one that the full tree gives for an
+//!   entry that it holds, up to the spelling of the side of a node.
+//! * `insert` accepts any proof when the tree is empty, and otherwise
+//!   exactly when the proof proves the last entry.
+//! * After an operation that is accepted, the full tree does the same,
+//!   and the device is at its root, its size and its last entry. The
+//!   root is compared through the device itself, which must accept the
+//!   proofs of the full tree; the size and the last entry through its
+//!   `Debug`, which shows them.
+//! * After an operation that is refused, the device is as it was.
+//! * The answer is `TRUE` or `FALSE`, and the flow signature of the
+//!   caller has the documented steps with that answer: `STEP_VERIFY`,
+//!   `STEP_INSERT`, or `STEP_VERIFY` then `STEP_UPDATE`.
+//! * Nothing panics and the glitch handler is not called.
+//!
+//! # A size that is not the size of the tree
+//!
+//! `MerkleTree::new` checks nothing: its values are trusted because the
+//! manifest was signed. One mode of the input gives the device another
+//! size than that of the full tree: `u32::MAX`, where `insert` must
+//! refuse, 0, where it must accept without a proof and become the tree of
+//! one entry, or any other, where an insertion that is accepted gives a
+//! root that no tree has. From then on the root is unknown to the target,
+//! and only what holds without it is checked: no panic, an answer that is
+//! a decision, the steps, a size that is one more after an insertion that
+//! is accepted, a device that a refusal leaves as it was.
+
+use glitchshield::FlowSig;
+use glitchshield::consts::ENUM_16;
+use vanadium_rs::merkle::{MerkleTree, STEP_INSERT, STEP_UPDATE, STEP_VERIFY};
+use vanadium_rs::proof::{Entry, PROOF_NODE_SIZE, Proof};
+use vanadium_rs_host::platform::{Disconnected, SoftwarePlatform, sha256};
+use vanadium_rs_host::tree::Tree;
+
+use crate::input::{Input, Random};
+use crate::tamper;
+use crate::{decided, flow_after, same_flow};
+
+/// Size of one operation in the input.
+pub const RECORD: usize = 8;
+
+/// Most operations that one input runs.
+pub const MAX_OPERATIONS: usize = 96;
+
+/// Number of ways to spoil an entry and its proof: see [`Session::spoil`].
+pub const SPOILS: u8 = 14;
+
+/// A step of the caller, recorded before the operation: the steps of the
+/// tree come after what the flow holds already.
+const STEP_CALLER: u32 = ENUM_16;
+
+/// Most proofs that are kept to be given again later.
+const MAX_RECORDED: usize = 64;
+
+/// One operation of the input: [`RECORD`] bytes.
+///
+/// | Bytes | Field |
+/// |---|---|
+/// | 0 | `op`, modulo 3: `verify_proof`, `insert`, `update` |
+/// | 1 | `which`: the entry, as an index modulo the size of the tree |
+/// | 2–3 | `counter`: the counter of the new entry |
+/// | 4 | `spoil`: 0 for the proof of the full tree, or one more than the way to spoil it |
+/// | 5–7 | `a`, `b`, `c`: the parameters of the spoiling |
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Operation {
+    /// The operation.
+    pub op: u8,
+    /// Which entry.
+    pub which: u8,
+    /// The counter of the new entry.
+    pub counter: u16,
+    /// How the entry and its proof are spoiled, if they are.
+    pub spoil: u8,
+    /// Parameters of the spoiling.
+    pub a: u8,
+    /// See [`a`](Self::a).
+    pub b: u8,
+    /// See [`a`](Self::a).
+    pub c: u8,
+}
+
+/// The operations, as [`Operation::op`] names them.
+pub mod op {
+    /// `verify_proof`.
+    pub const VERIFY: u8 = 0;
+    /// `insert`.
+    pub const INSERT: u8 = 1;
+    /// `update`.
+    pub const UPDATE: u8 = 2;
+}
+
+impl Operation {
+    /// Reads one operation.
+    pub fn read(input: &mut Input<'_>) -> Option<Self> {
+        let [op, which, c0, c1, spoil, a, b, c] = input.array::<RECORD>()?;
+        Some(Self {
+            op,
+            which,
+            counter: u16::from_le_bytes([c0, c1]),
+            spoil,
+            a,
+            b,
+            c,
+        })
+    }
+
+    /// The operation as the input has it.
+    pub fn to_bytes(self) -> [u8; RECORD] {
+        let [c0, c1] = self.counter.to_le_bytes();
+        [
+            self.op, self.which, c0, c1, self.spoil, self.a, self.b, self.c,
+        ]
+    }
+}
+
+/// The hash that the documentation gives for `entry` and the nodes of a
+/// proof: the leaf is `SHA256(0x00 ‖ entry)`, and each node is hashed
+/// with what is below it, on the side that it names.
+pub fn fold(entry: Entry, nodes: &[u8]) -> [u8; 32] {
+    let mut digest = sha256(&[&[0x00], &entry.to_bytes()]);
+    let (nodes, _) = nodes.as_chunks::<PROOF_NODE_SIZE>();
+    for node in nodes {
+        let (side, sibling) = node.split_at(1);
+        digest = match side {
+            b"L" => sha256(&[&[0x01], sibling, &digest]),
+            _ => sha256(&[&[0x01], &digest, sibling]),
+        };
+    }
+    digest
+}
+
+/// The root of the tree of RFC 6962 over `entries`: the hash of nothing
+/// for no entry, `SHA256(0x00 ‖ entry)` for one, and otherwise
+/// `SHA256(0x01 ‖ left ‖ right)`, split at the largest power of two below
+/// their number.
+pub fn root(entries: &[Entry]) -> [u8; 32] {
+    match entries {
+        [] => sha256(&[]),
+        [entry] => sha256(&[&[0x00], &entry.to_bytes()]),
+        _ => {
+            let split = entries.len().next_power_of_two() / 2;
+            let (left, right) = entries.split_at(split);
+            sha256(&[&[0x01], &root(left), &root(right)])
+        }
+    }
+}
+
+/// What the `Debug` of a device shows: its size and its last entry. The
+/// root is not shown.
+fn shown(size: u32, last: Entry) -> String {
+    format!("{:?}", MerkleTree::new(&[0; 32], size, last))
+}
+
+struct Session {
+    platform: SoftwarePlatform<Disconnected>,
+    device: MerkleTree,
+    full: Tree,
+    /// The root of the device is the root of `full`.
+    in_step: bool,
+    /// The device was given the size and the last entry of `full`.
+    sized: bool,
+    /// The size that the device must hold.
+    size: u32,
+    /// The last entry that the device must hold.
+    last: Entry,
+    /// Proofs of earlier moments, each with its entry.
+    recorded: Vec<(Entry, Vec<u8>)>,
+    /// Number of addresses given to new entries.
+    fresh: u32,
+}
+
+impl Session {
+    /// The proof that the full tree gives for its entry `index`, as a
+    /// count and nodes. A proof of no node when there is no such entry.
+    fn honest(&self, index: usize) -> Vec<u8> {
+        match self.full.proof(index) {
+            Some(proof) => proof.to_bytes().expect("a proof of the full tree"),
+            None => vec![0],
+        }
+    }
+
+    /// Whether the device describes the full tree: its root, its size and
+    /// its last entry.
+    fn describes(&self) -> bool {
+        self.in_step
+            && self.size as usize == self.full.len()
+            && self.full.last().is_none_or(|last| last == self.last)
+    }
+
+    /// Does `proof` prove `entry` against the root of the device? `None`
+    /// when the target does not know the root.
+    fn proves(&self, entry: Entry, proof: &[u8]) -> Option<bool> {
+        if !self.in_step {
+            return None;
+        }
+        let proves = fold(entry, &proof[1..]) == self.full.root();
+        // Only the proof of the full tree does, for an entry that it
+        // holds.
+        let held = self
+            .full
+            .position(entry.addr)
+            .filter(|index| self.full.get(*index) == Some(entry));
+        let honest = held.is_some_and(|index| {
+            tamper::spelled(proof, 0) == tamper::spelled(&self.honest(index), 0)
+        });
+        assert_eq!(proves, honest, "a proof that is not the full tree's");
+        Some(proves)
+    }
+
+    /// An address that the full tree does not hold.
+    fn fresh_address(&mut self, wanted: u32) -> u32 {
+        let mut addr = wanted;
+        while self.full.position(addr).is_some() {
+            self.fresh += 1;
+            addr = 0x8000_0000 | self.fresh << 8;
+        }
+        addr
+    }
+
+    /// Keeps an entry and its proof, to give them again when the tree has
+    /// changed.
+    fn record(&mut self, entry: Entry, proof: &[u8]) {
+        if self.recorded.len() < MAX_RECORDED {
+            self.recorded.push((entry, proof.to_vec()));
+        }
+    }
+
+    /// Spoils `entry` and its `proof`.
+    ///
+    /// | Way | What is given to the device |
+    /// |---|---|
+    /// | 0 | the proof with one bit of a node flipped |
+    /// | 1 | without one node |
+    /// | 2 | with one node twice |
+    /// | 3 | with two nodes exchanged |
+    /// | 4 | with the side of one node changed |
+    /// | 5 | with the side of one node spelled otherwise |
+    /// | 6 | the proof of another entry of the tree |
+    /// | 7 | a proof of an earlier moment, with the entry as it is now |
+    /// | 8 | the entry and the proof of an earlier moment |
+    /// | 9 | the entry at another counter or another address |
+    /// | 10 | the proof and one more node |
+    /// | 11 | no node |
+    /// | 12 | nodes of random bytes |
+    /// | 13 | the entry of an earlier moment, with the proof as it is now |
+    fn spoil(&self, entry: &mut Entry, proof: &mut Vec<u8>, operation: Operation) {
+        let Operation { a, b, c, .. } = operation;
+        let (a, b) = (usize::from(a), usize::from(b));
+        let earlier = (!self.recorded.is_empty()).then(|| &self.recorded[a % self.recorded.len()]);
+        let mut random = Random::new(u64::from_le_bytes([a as u8, b as u8, c, 0, 0, 0, 0, 1]));
+        match (operation.spoil - 1) % SPOILS {
+            0 => tamper::flip(&mut proof[1..], a << 8 | b),
+            1 => tamper::edit_nodes(proof, 0, |nodes| {
+                if !nodes.is_empty() {
+                    nodes.remove(a % nodes.len());
+                }
+            }),
+            2 => tamper::edit_nodes(proof, 0, |nodes| {
+                if !nodes.is_empty() {
+                    nodes.insert(b % nodes.len(), nodes[a % nodes.len()]);
+                }
+            }),
+            3 => tamper::edit_nodes(proof, 0, |nodes| {
+                if !nodes.is_empty() {
+                    let len = nodes.len();
+                    nodes.swap(a % len, b % len);
+                }
+            }),
+            4 => tamper::edit_nodes(proof, 0, |nodes| {
+                if !nodes.is_empty() {
+                    let node = a % nodes.len();
+                    nodes[node][0] = if nodes[node][0] == b'L' { b'R' } else { b'L' };
+                }
+            }),
+            5 => tamper::set_side(proof, 0, a, c),
+            6 => *proof = self.honest(a % self.full.len().max(1)),
+            7 => *proof = earlier.map_or(vec![0], |(_, proof)| proof.clone()),
+            8 => {
+                if let Some((old, earlier)) = earlier {
+                    *entry = *old;
+                    *proof = earlier.clone();
+                }
+            }
+            9 => match c % 4 {
+                0 => entry.counter = entry.counter.wrapping_add(1),
+                1 => entry.counter = entry.counter.wrapping_sub(1),
+                2 => entry.counter ^= 1 << (a % 32),
+                _ => entry.addr ^= 1 << (a % 32),
+            },
+            10 => tamper::edit_nodes(proof, 0, |nodes| {
+                let node: [u8; PROOF_NODE_SIZE] = random.bytes(PROOF_NODE_SIZE)[..]
+                    .try_into()
+                    .expect("a node");
+                nodes.insert(a % (nodes.len() + 1), node);
+            }),
+            11 => *proof = vec![0],
+            12 => {
+                let count = a % 34;
+                *proof = [vec![count as u8], random.bytes(count * PROOF_NODE_SIZE)].concat();
+            }
+            _ => {
+                if let Some((old, _)) = earlier {
+                    *entry = *old;
+                }
+            }
+        }
+    }
+
+    /// Runs one operation of the device with the flow of a caller, and
+    /// checks its answer and its steps. Returns whether it accepted.
+    fn call(
+        &mut self,
+        steps: &[u32],
+        expected: Option<bool>,
+        operation: impl FnOnce(
+            &mut MerkleTree,
+            &mut SoftwarePlatform<Disconnected>,
+            &mut FlowSig,
+        ) -> glitchshield::GsBool,
+    ) -> bool {
+        let mut flow = FlowSig::new();
+        flow.step(STEP_CALLER);
+        let answer = operation(&mut self.device, &mut self.platform, &mut flow);
+        let accepted = decided(answer);
+        if let Some(expected) = expected {
+            assert_eq!(accepted, expected, "the answer of the device");
+        }
+
+        // The steps, each with the answer.
+        let mut granted = vec![(STEP_CALLER, true)];
+        granted.extend(steps.iter().map(|step| (*step, accepted)));
+        assert!(same_flow(&flow, &flow_after(&granted)), "the flow");
+        let path = [&[STEP_CALLER], steps].concat();
+        let granted = FlowSig::expect(&path);
+        if accepted {
+            // The caller's check: it calls the glitch handler unless
+            // every step is there.
+            flow.verify(granted);
+        } else {
+            let mut all = FlowSig::new();
+            path.iter().for_each(|step| all.step(*step));
+            assert!(
+                !same_flow(&flow, &all),
+                "a refusal with the flow of an acceptance"
+            );
+        }
+        accepted
+    }
+
+    /// The device is at the size and the last entry that it must hold,
+    /// and at the root of the full tree if the target knows its root.
+    fn check(&mut self, turn: usize) {
+        let shown_now = format!("{:?}", self.device);
+        assert_eq!(shown_now, shown(self.size, self.last), "the state");
+        if self.sized {
+            assert!(self.describes(), "the device and the full tree differ");
+        }
+        if !self.in_step || self.full.is_empty() {
+            return;
+        }
+        // The root of the full tree is the one of the definition: now and
+        // then, since it hashes every entry.
+        if turn.is_multiple_of(16) {
+            assert_eq!(self.full.root(), root(self.full.entries()), "the root");
+        }
+        // The device accepts the proofs of the full tree: it holds its
+        // root.
+        let len = self.full.len();
+        for index in [len - 1, turn % len] {
+            let entry = self.full.get(index).expect("an entry");
+            let proof = self.honest(index);
+            assert_eq!(fold(entry, &proof[1..]), self.full.root());
+            let parsed = Proof::parse(&proof).expect("a proof of the full tree");
+            let accepted = self.call(&[STEP_VERIFY], Some(true), |device, platform, flow| {
+                device.verify_proof(platform, entry, parsed, flow)
+            });
+            assert!(accepted, "the device is not at the root of the full tree");
+        }
+    }
+
+    fn step(&mut self, operation: Operation, turn: usize) {
+        let len = self.full.len();
+        let index = usize::from(operation.which) % len.max(1);
+        let counter = u32::from(operation.counter) * 0x0001_0001;
+        match operation.op % 3 {
+            op::VERIFY => {
+                let mut entry = self.full.get(index).unwrap_or(self.last);
+                let mut proof = self.honest(index);
+                self.record(entry, &proof);
+                if operation.spoil != 0 {
+                    self.spoil(&mut entry, &mut proof, operation);
+                }
+                // More than 32 nodes: not a proof, and nothing to give.
+                let Ok(parsed) = Proof::parse(&proof) else {
+                    return;
+                };
+                let expected = self.proves(entry, &proof);
+                self.call(&[STEP_VERIFY], expected, |device, platform, flow| {
+                    device.verify_proof(platform, entry, parsed, flow)
+                });
+            }
+            op::INSERT => {
+                let wanted = u32::from_le_bytes([0, operation.which, operation.a, operation.b]);
+                let entry = Entry::new(self.fresh_address(wanted), counter);
+                // The proof of the last entry of the device.
+                let last = self.full.position(self.last.addr).unwrap_or(len);
+                let mut proof = self.honest(last);
+                self.record(self.last, &proof);
+                if operation.spoil != 0 {
+                    let mut unused = entry;
+                    self.spoil(&mut unused, &mut proof, operation);
+                }
+                let Ok(parsed) = Proof::parse(&proof) else {
+                    return;
+                };
+                let described = self.describes();
+                let others = (self.size.count_ones() as usize).wrapping_sub(1);
+                let expected = match self.size {
+                    // Not read.
+                    0 => Some(true),
+                    u32::MAX => Some(false),
+                    _ => self.proves(self.last, &proof).map(|proves| {
+                        // The proof of the last entry of a tree has a
+                        // node for each of its other subtrees.
+                        assert!(!(described && proves) || parsed.len() >= others);
+                        proves && parsed.len() >= others
+                    }),
+                };
+                let accepted = self.call(&[STEP_INSERT], expected, |device, platform, flow| {
+                    device.insert(platform, entry, parsed, flow)
+                });
+                if accepted {
+                    if self.size == 0 {
+                        // The tree of this entry alone.
+                        self.full = Tree::new();
+                        self.in_step = true;
+                        self.sized = true;
+                    } else if !described {
+                        // A root that was made with another size.
+                        self.in_step = false;
+                    }
+                    self.full.insert(entry).expect("an address that is new");
+                    self.size += 1;
+                    self.last = entry;
+                }
+            }
+            _ => {
+                let mut old = self.full.get(index).unwrap_or(self.last);
+                let mut proof = self.honest(index);
+                self.record(old, &proof);
+                if operation.spoil != 0 {
+                    self.spoil(&mut old, &mut proof, operation);
+                }
+                let Ok(parsed) = Proof::parse(&proof) else {
+                    return;
+                };
+                // The same page at another counter, as the pager does and
+                // as the full tree can follow.
+                let new = Entry::new(old.addr, counter);
+                let expected = self.proves(old, &proof);
+                let steps = [STEP_VERIFY, STEP_UPDATE];
+                let accepted = self.call(&steps, expected, |device, platform, flow| {
+                    device.update(platform, old, new, parsed, flow)
+                });
+                if accepted {
+                    // The last entry follows if it is the one replaced.
+                    if old == self.last {
+                        self.last = new;
+                    }
+                    if self.in_step {
+                        let updated = self.full.update(new.addr, new.counter);
+                        assert!(updated.is_ok(), "an entry that the tree does not hold");
+                    }
+                }
+            }
+        }
+        self.check(turn);
+    }
+}
+
+/// Runs the session that `data` describes: four bytes that make the tree,
+/// then the operations.
+///
+/// | Byte | Field |
+/// |---|---|
+/// | 0 | number of entries of the tree at the start, modulo 40 |
+/// | 1 | seed of their counters |
+/// | 2 | the size that the device is given: 0 to 3, that of the tree; 4, `u32::MAX`; 5, 0; 6, one more; 7, one less; modulo 8 |
+/// | 3 | the last entry that the device is given, if byte 2 is 4 or more: an index, modulo the size |
+pub fn run(data: &[u8]) {
+    let mut input = Input::new(data);
+    let Some([count, seed, size, last]) = input.array::<4>() else {
+        return;
+    };
+    let mut random = Random::new(u64::from(seed));
+    let mut full = Tree::new();
+    for index in 0..u32::from(count % 40) {
+        let entry = Entry::new(0x2000_0000 + (index << 8), random.number() as u32 % 5);
+        full.insert(entry).expect("an address that is new");
+    }
+    let len = full.len() as u32;
+    let honest_last = full.last().unwrap_or(Entry::new(u32::from(seed) << 8, 0));
+    let sized = size % 8 < 4;
+    let (size, last) = match size % 8 {
+        0..4 => (len, honest_last),
+        other => {
+            let size = match other {
+                4 => u32::MAX,
+                5 => 0,
+                6 => len + 1,
+                _ => len.saturating_sub(1),
+            };
+            let index = usize::from(last) % full.len().max(1);
+            (size, full.get(index).unwrap_or(honest_last))
+        }
+    };
+    let mut session = Session {
+        platform: SoftwarePlatform::with_test_keys(Disconnected),
+        device: MerkleTree::new(&full.root(), size, last),
+        full,
+        in_step: true,
+        sized,
+        size,
+        last,
+        recorded: Vec::new(),
+        fresh: 0,
+    };
+    session.check(0);
+    for turn in 0..MAX_OPERATIONS {
+        let Some(operation) = Operation::read(&mut input) else {
+            break;
+        };
+        session.step(operation, turn);
+    }
+}
