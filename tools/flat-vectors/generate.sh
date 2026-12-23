@@ -14,7 +14,7 @@
 # is compiled twice, for two layouts of the sections: the drivers are
 # <build directory>/flat-vectors and <build directory>/flat-vectors-edge,
 # and `flat-vectors run` is what the ignored test of
-# src/flat/tests/upstream.rs talks to.
+# src/flat/tests/property.rs talks to.
 #
 # Needs rustfmt and a C compiler ($CC, or cc) that builds 32-bit programs
 # (-m32): upstream's system calls store their results in the registers of

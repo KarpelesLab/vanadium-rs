@@ -11,8 +11,14 @@
 //! the glitch handler, with the secrets of the host intact and the code
 //! as it was ([`Guest::run`] checks those), and with the outcome, the
 //! registers, the output and every byte of the sections that the model
-//! has. The model reads and writes inside the sections only, by
-//! construction: so does the machine.
+//! has.
+//!
+//! The model bounds every access with sums on 64 bits, and counts the
+//! accesses it accepts and refuses. A byte that the machine read outside
+//! of a section, or at another place of a section, would be a secret or
+//! another byte than the model's, in a register, in the output or in
+//! memory: the secrets are not the bytes of any section, and the bytes
+//! of the input all differ from their neighbours.
 //!
 //! The same guests can be run on upstream's C harness: see
 //! [`random_guests_on_upstream`].

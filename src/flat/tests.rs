@@ -773,6 +773,65 @@ fn the_mapper_decides_as_its_rule() {
     assert!(refused.iter().all(|&count| count > 300), "{refused:?}");
 }
 
+/// The decision of the mapper on its own, against the same rule. An
+/// access goes through a checked slice after the decision, which refuses
+/// what the slice does not have: seen through an access, a decision that
+/// accepts too much looks like one that is right.
+#[test]
+fn the_decision_alone_is_the_rule() {
+    panic_on_glitch();
+    let bytes = [0u8; 4096];
+    let sizes = [
+        0usize,
+        1,
+        2,
+        3,
+        4,
+        5,
+        15,
+        16,
+        17,
+        4095,
+        4096,
+        4097,
+        0x7fff_ffff,
+        0xffff_ffff,
+    ];
+    let (mut inside, mut outside) = (0, 0);
+
+    // The last base is of a section that goes on after the last address.
+    for base in [0u32, 0x100, 0x7fff_fff8, 0xffff_f000, 0xffff_fff8] {
+        for len in [0usize, 1, 16, 4096] {
+            let section = Mapped::new(Section::new(base, &bytes[..len]));
+            let mut addresses = vec![0, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX];
+            for edge in [base, base.wrapping_add(len as u32)] {
+                addresses.extend((-5..=5).map(|delta: i32| edge.wrapping_add_signed(delta)));
+            }
+
+            for &addr in &addresses {
+                for size in sizes {
+                    let rule = addr >= base
+                        && u64::from(addr) + size as u64 <= u64::from(base) + len as u64;
+                    assert_eq!(
+                        section.contains(addr, size),
+                        GsBool::from_bool(rule),
+                        "{size} at {addr:#x}, in {len} at {base:#x}"
+                    );
+                    if rule {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        inside >= 500 && outside >= 500,
+        "{inside} inside, {outside} outside"
+    );
+}
+
 /// A size that an address cannot have is refused before it is compared.
 #[cfg(target_pointer_width = "64")]
 #[test]
