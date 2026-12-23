@@ -46,6 +46,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pager_start"
+path = "fuzz_targets/pager_start.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pager_layout"
 path = "fuzz_targets/pager_layout.rs"
 test = false
