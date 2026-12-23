@@ -233,8 +233,27 @@ fn check_package(spec: &Spec, package: &Package) {
     assert_eq!(package.tree().entries(), entries, "the tree");
     assert_eq!(package.tree().root(), expected.tree_root, "the root");
 
-    // The signature: the HMAC of the manifest under the public test key.
-    let bytes = expected.to_bytes();
+    // The signature: the HMAC, under the public test key, of the bytes
+    // of the manifest. They are laid out here, each field where
+    // upstream's struct has it: the code, the stack, then the data.
+    let mut bytes = [&1u32.to_le_bytes()[..], &expected.name, &expected.version].concat();
+    bytes.extend_from_slice(&app_hash);
+    let sections = [expected.code, expected.stack, expected.data];
+    let bounds = sections
+        .iter()
+        .flat_map(|section| [section.start, section.end]);
+    let last = expected.last_entry;
+    let words = [expected.pc, expected.bss].into_iter().chain(bounds);
+    words.for_each(|word| bytes.extend_from_slice(&word.to_le_bytes()));
+    bytes.extend_from_slice(&expected.tree_root);
+    [expected.tree_size, last.addr, last.counter]
+        .iter()
+        .for_each(|word| bytes.extend_from_slice(&word.to_le_bytes()));
+    assert_eq!(
+        expected.to_bytes()[..],
+        bytes[..],
+        "the bytes that are signed"
+    );
     assert_eq!(*package.signature(), hmac_sha256(&TEST_HSM_KEY, &[&bytes]));
     assert!(decided(test_verify_manifest(&bytes, package.signature())));
 
