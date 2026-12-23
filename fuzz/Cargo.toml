@@ -1,0 +1,23 @@
+[package]
+name = "vanadium-rs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+vanadium-rs = { path = ".." }
+
+# A project of its own: not a member of the workspace of the main package,
+# which stays free of the fuzzer's dependencies.
+[workspace]
+
+[[bin]]
+name = "cpu"
+path = "fuzz_targets/cpu.rs"
+test = false
+doc = false
+bench = false
