@@ -1,0 +1,3 @@
+# Build output, when CARGO_TARGET_DIR is not set: of the SDK, of the guests
+# and of the runner.
+target/

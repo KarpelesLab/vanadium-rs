@@ -1,0 +1,17 @@
+# The guest SDK is a project of its own, with its own build directory: it
+# is not a member of the workspace of the main package, which excludes
+# `sdk`.
+[workspace]
+
+[package]
+name = "vanadium-rs-sdk"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Guest SDK of vanadium-rs: entry point, linker script, system calls and panic handler for a program that runs inside the VM."
+repository = "https://github.com/KarpelesLab/vanadium-rs"
+publish = false
+
+[lints.rust]
+missing_docs = "warn"
