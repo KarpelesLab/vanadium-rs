@@ -29,6 +29,7 @@ mod host;
 mod refusals;
 mod session;
 mod start;
+mod upstream;
 
 use host::{Host, Layout, Reply, Tamper};
 

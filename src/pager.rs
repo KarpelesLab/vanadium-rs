@@ -209,6 +209,8 @@ mod keys;
 mod sections;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors;
 
 use cache::{Caches, FREE, Lfsr};
 use keys::Keys;
