@@ -7,13 +7,20 @@
 //!
 //! The device sends a request and the host answers it, one exchange at a
 //! time ([`Platform::exchange`](crate::platform::Platform::exchange)). A
-//! request starts with a 16-bit command. A response has no header: its
+//! request starts with a 16-bit [`Command`]. A response has no header: its
 //! layout follows from the request it answers. Integers are little-endian
 //! and nothing is padded.
 //!
 //! The types are the port of the structs of upstream's `vm/src/stream.h`.
 //! Upstream casts packed structs, which is right on a little-endian machine
 //! only; here every field is read and written explicitly.
+//!
+//! # No copy of a page
+//!
+//! The device has about 10 KB of RAM. A parsed message borrows the bytes
+//! it was parsed from, and the two large requests are built in place in a
+//! buffer of the caller: [`CommitRequest`] and [`SendRequest`]. Nothing
+//! here allocates.
 //!
 //! # What a parser decides
 //!
@@ -32,10 +39,15 @@ use crate::platform::SHA256_SIZE;
 use crate::proof::{Entry, MAX_PROOF_SIZE};
 
 mod manifest;
+mod request;
 
 pub use manifest::{
     MANIFEST_NAME_SIZE, MANIFEST_SIZE, MANIFEST_VERSION, MANIFEST_VERSION_STRING_SIZE, Manifest,
     SECTION_COUNT, Section, SectionId,
+};
+pub use request::{
+    Command, CommitRequest, Request, SendRequest, exit_request, fatal_request, manifest_request,
+    page_request, recv_request,
 };
 
 /// Size of the command id that starts every request, in bytes.
@@ -122,9 +134,19 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
+    /// The next two bytes, as a little-endian integer.
+    fn u16(&mut self) -> Result<u16, WireError> {
+        Ok(u16::from_le_bytes(*self.array()?))
+    }
+
     /// The next four bytes, as a little-endian integer.
     fn u32(&mut self) -> Result<u32, WireError> {
         Ok(u32::from_le_bytes(*self.array()?))
+    }
+
+    /// Everything that has not been read.
+    fn rest(self) -> &'a [u8] {
+        self.bytes
     }
 
     /// Checks that everything has been read.
@@ -167,5 +189,20 @@ impl<'a> Writer<'a> {
     /// Number of bytes written so far.
     fn len(&self) -> usize {
         self.len
+    }
+
+    /// Number of bytes that still fit.
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.len)
+    }
+
+    /// Whether the buffer is full.
+    fn is_full(&self) -> bool {
+        self.remaining() == 0
+    }
+
+    /// The whole buffer, written or not.
+    fn into_buf(self) -> &'a mut [u8] {
+        self.buf
     }
 }

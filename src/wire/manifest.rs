@@ -86,7 +86,7 @@ impl Section {
 /// carries.
 ///
 /// The host serves it in reply to a
-/// manifest request. The signature is over its
+/// [manifest request](super::manifest_request). The signature is over its
 /// [`MANIFEST_SIZE`] serialized bytes, and is checked on those bytes by
 /// [`Platform::manifest_verify`](crate::platform::Platform::manifest_verify).
 ///
