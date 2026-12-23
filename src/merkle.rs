@@ -163,6 +163,9 @@ use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
 use crate::platform::{Platform, SHA256_SIZE};
 use crate::proof::{Entry, Proof, Side};
 
+#[cfg(test)]
+mod reference;
+
 /// Identifier under which [`MerkleTree::insert`] records its answer in the
 /// flow signature. Upstream's `VH_ID_MERKLE_INSERT`.
 pub const STEP_INSERT: u32 = ENUM_0;
