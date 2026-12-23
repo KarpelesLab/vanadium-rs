@@ -23,6 +23,7 @@ use crate::proof::Entry;
 use crate::testutil::{TestPlatform, sign_manifest};
 use crate::wire::{Request, Section, SectionId};
 
+mod guest_io;
 mod host;
 mod refusals;
 mod session;
