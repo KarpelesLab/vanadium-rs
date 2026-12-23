@@ -60,6 +60,15 @@
 //! assert_eq!(device.transport().page_requests(), 1);
 //! # Ok::<(), vanadium_rs_host::package::SpecError>(())
 //! ```
+//!
+//! # Compared with upstream
+//!
+//! The tests compare the packager and the page server with upstream's C
+//! code byte for byte, from files that upstream's code printed:
+//! `host/testdata/`, whose `README.md` says how they are generated. With
+//! `VANADIUM_UPSTREAM_DIR` set to a checkout of ph-vanadium, the test
+//! `upstream` also builds upstream's VM with the programs of
+//! `host/tools/upstream/`, and runs it against the page server.
 
 pub mod package;
 pub mod platform;
