@@ -10,10 +10,26 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 vanadium-rs = { path = ".." }
+# The honest host that the targets tamper with, the packager, the full
+# tree and the software platform.
+vanadium-rs-host = { path = "../host" }
+# The glitch handler that every target installs, and the types of the
+# hardened answers (`GsBool`, `FlowSig`) that the pager and the tree give:
+# the same crate, at the same version, as the two crates above use.
+glitchshield = "0.2"
 
 # A project of its own: not a member of the workspace of the main package,
 # which stays free of the fuzzer's dependencies.
 [workspace]
+
+# What the targets check is in the library (`src/`), so that an input can
+# be run again without the fuzzer: see `examples/replay.rs`.
+[lib]
+name = "vanadium_rs_fuzz"
+path = "src/lib.rs"
+test = false
+doctest = false
+bench = false
 
 [[bin]]
 name = "cpu"

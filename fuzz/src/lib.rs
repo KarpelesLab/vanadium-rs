@@ -1,0 +1,71 @@
+// Copyright the vanadium-rs contributors.
+// Rust port of ph-vanadium by ZKNox (see NOTICE).
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the fuzz targets check.
+//!
+//! The first four modules are what the targets share: the reader of the
+//! input, the model of guest memory, the edits of a reply, and the
+//! session of a guest with an honest host. Each of the others is one
+//! target: its `run` takes the input of the fuzzer and panics when a
+//! property does not hold. The files of `fuzz_targets/` only install the
+//! glitch handler and call it. The checks are here, in a library, so that
+//! an input can be run without the fuzzer and on a stable toolchain:
+//! `examples/replay.rs` does, which is also how the coverage of a corpus
+//! is measured.
+//!
+//! Nothing here injects a fault. The glitch handler of `glitchshield` must
+//! then never run: [`abort_on_glitch`] makes a call to it a crash.
+
+#![forbid(unsafe_code)]
+
+pub mod input;
+pub mod memory;
+pub mod tamper;
+
+use glitchshield::{FlowSig, GsBool};
+
+/// Installs a glitch handler that aborts the process, which the fuzzer
+/// reports as a crash.
+///
+/// The targets inject no fault: a hardened value that is found corrupted,
+/// or a flow signature that is not the expected one, is a defect of the
+/// code under test.
+pub fn abort_on_glitch() {
+    fn handler(reason: glitchshield::Reason) {
+        eprintln!("the glitch handler was called: {reason:?}");
+        std::process::abort();
+    }
+    glitchshield::set_glitch_handler(handler);
+}
+
+/// Is `answer` exactly `TRUE`? Any word that is neither `TRUE` nor `FALSE`
+/// is a defect: a hardened answer is a decision.
+#[track_caller]
+pub fn decided(answer: GsBool) -> bool {
+    if answer == GsBool::TRUE {
+        true
+    } else if answer == GsBool::FALSE {
+        false
+    } else {
+        panic!("a hardened answer that is not a decision: {answer:?}");
+    }
+}
+
+/// A flow signature after the steps of `granted`, each with its decision.
+pub fn flow_after(granted: &[(u32, bool)]) -> FlowSig {
+    let mut flow = FlowSig::new();
+    for (step, decision) in granted {
+        flow.grant(*step, GsBool::from(*decision));
+    }
+    flow
+}
+
+/// Are the two signatures the same?
+///
+/// A `FlowSig` can only be compared with a constant by `verify`, which
+/// calls the glitch handler when they differ. Its `Debug` shows its word,
+/// and that is compared here: enough to tell a refusal from a fault.
+pub fn same_flow(a: &FlowSig, b: &FlowSig) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
