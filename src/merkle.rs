@@ -13,13 +13,22 @@
 //!
 //! * [`verify_proof`](MerkleTree::verify_proof): a page that the host
 //!   serves is at its current version. A genuine page at an older version
-//!   has a valid MAC, and only the tree refuses it.
+//!   has a valid MAC, and only the tree refuses it;
+//! * [`insert`](MerkleTree::insert): the first commit of a page appends a
+//!   leaf.
 //!
 //! The tree is the one of RFC 6962: a leaf is `SHA256(0x00 ‖ entry)`, a
 //! node is `SHA256(0x01 ‖ left ‖ right)`, and a tree of more than one leaf
 //! splits at the largest power of two below its size.
 //!
 //! This is the port of upstream's `vm/src/merkle.c`.
+//!
+//! # What the tree does not know
+//!
+//! The leaves are entries, not pages: nothing here checks that an address
+//! is in the tree once. An address that is inserted twice has two counters
+//! that verify. The caller inserts a page at its first commit, and updates
+//! it from then on.
 //!
 //! # Hardening
 //!
@@ -28,7 +37,12 @@
 //!   every operation reports to the glitch handler before it does anything
 //!   else.
 //! * An answer is a [`GsBool`] that comes out of the comparison of a
-//!   digest with the stored root: it is never a `bool` on the way.
+//!   digest with the stored root, or of the size with a constant: it is
+//!   never a `bool` on the way. The branches inside the operations are
+//!   [`gs_if!`] on such a word.
+//! * A new root is read back and compared with the digest it was made
+//!   from, and so is a new last entry: a store that did not happen is
+//!   reported, not left for the next proof to trip on.
 //! * Each operation records its answer in the [`FlowSig`] of its caller,
 //!   see below.
 //!
@@ -48,6 +62,7 @@
 //! | Operation | What it records when it accepts |
 //! |---|---|
 //! | [`verify_proof`](MerkleTree::verify_proof) | [`STEP_VERIFY`] |
+//! | [`insert`](MerkleTree::insert) | [`STEP_INSERT`] |
 //!
 //! After a refusal the signature is one that nothing expects, and an
 //! operation that did not run leaves its step missing. The caller either
@@ -139,11 +154,15 @@
 //! assert_eq!(slot, None);
 //! ```
 
-use glitchshield::consts::ENUM_2;
-use glitchshield::{FlowSig, GsBool, SecBytes, SecU32};
+use glitchshield::consts::{ENUM_0, ENUM_2};
+use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
 
 use crate::platform::{Platform, SHA256_SIZE};
 use crate::proof::{Entry, Proof, Side};
+
+/// Identifier under which [`MerkleTree::insert`] records its answer in the
+/// flow signature. Upstream's `VH_ID_MERKLE_INSERT`.
+pub const STEP_INSERT: u32 = ENUM_0;
 
 /// Identifier under which [`MerkleTree::verify_proof`] records its answer
 /// in the flow signature. Upstream's `VH_ID_MERKLE_VERIFY`.
@@ -161,7 +180,9 @@ type Digest = [u8; SHA256_SIZE];
 /// The trusted state of the anti-replay tree: its root, its size and its
 /// last entry. 88 bytes.
 ///
-/// The state starts from the signed manifest ([`new`](Self::new)). See the
+/// The state starts from the signed manifest ([`new`](Self::new)) and then
+/// only changes through [`insert`](Self::insert), on a proof that the
+/// host's tree is the one this state describes. See the
 /// [module documentation](self).
 #[derive(Debug)]
 pub struct MerkleTree {
@@ -234,12 +255,141 @@ impl MerkleTree {
         ok
     }
 
+    /// Appends `entry` to the tree. `proof` proves the current last entry;
+    /// it is not read when the tree is empty.
+    ///
+    /// This is the first commit of a page. The host answers with the proof
+    /// of its last entry, which holds the nodes that the new root is made
+    /// of.
+    ///
+    /// # What `TRUE` has established
+    ///
+    /// Either the tree was empty, and it is now the tree of `entry` alone.
+    ///
+    /// Or the tree had fewer than `u32::MAX` entries and `proof` proves
+    /// the last entry against the root, as in
+    /// [`verify_proof`](Self::verify_proof): the nodes are those of the
+    /// tree that this state describes. The state is then the one of that
+    /// tree with `entry` appended: the root is recomputed from the nodes
+    /// of the proof, the size is one more, the last entry is `entry`.
+    ///
+    /// That `entry.addr` was not in the tree already is not established:
+    /// see the [module documentation](self).
+    ///
+    /// With `FALSE`, the state is unchanged.
+    ///
+    /// # Flow
+    ///
+    /// The answer is recorded in `flow` under [`STEP_INSERT`].
+    pub fn insert<P: Platform>(
+        &mut self,
+        platform: &mut P,
+        entry: Entry,
+        proof: Proof<'_>,
+        flow: &mut FlowSig,
+    ) -> GsBool {
+        let ok = self.append(platform, entry, proof);
+        flow.grant(STEP_INSERT, ok);
+        ok
+    }
+
+    /// The body of [`insert`](Self::insert): everything but the record of
+    /// the answer.
+    fn append<P: Platform>(&mut self, platform: &mut P, entry: Entry, proof: Proof<'_>) -> GsBool {
+        self.verify_integrity();
+
+        let empty = self.size.eq(0);
+        gs_if!((empty) {
+            // The first entry: the tree is its leaf.
+            let root = hash_entry(platform, entry);
+            self.set_root(&root);
+            self.set_last_entry(entry);
+            self.size.set(1);
+            // The answer is the decision that led here, not a constant.
+            return empty;
+        });
+
+        gs_if!((self.size.eq(u32::MAX)) {
+            // The size of the tree would overflow.
+            return GsBool::FALSE;
+        });
+
+        // A tree is a row of complete subtrees, one for each bit set in
+        // its size, the largest first. The proof of the last entry climbs
+        // the smallest one, then has one node for each of the others:
+        // `level` is the number of nodes of the climb, and the height at
+        // which the new leaf is attached.
+        let count = proof.len();
+        let others = (self.size.get().count_ones() as usize).wrapping_sub(1);
+        let level = count.wrapping_sub(others);
+
+        // With fewer nodes than there are other subtrees, the subtraction
+        // wrapped and `level` is above `count`.
+        gs_if!((SecUsize::from(level).le(count)) {
+            let last = self.last_entry();
+
+            // 1. The proof must be a proof of the last entry against the
+            //    current root.
+            let leaf = hash_entry(platform, last);
+            let digest = proof_hash(platform, leaf, proof);
+            let ok = self.root.eq_bytes(&digest);
+            gs_if!((ok) {
+                // 2. The new root: the subtree that the last entry closes
+                //    gets the new leaf as its right sibling, and the rest
+                //    of the proof leads from there to the root.
+                let Some((climb, rest)) = proof.split_at(level) else {
+                    // Not reached: `level` is at most the length.
+                    return GsBool::FALSE;
+                };
+                let leaf = hash_entry(platform, last);
+                let subtree = proof_hash(platform, leaf, climb);
+                let leaf = hash_entry(platform, entry);
+                let parent = hash_nodes(platform, &subtree, &leaf);
+                let root = proof_hash(platform, parent, rest);
+                self.set_root(&root);
+
+                self.set_last_entry(entry);
+                self.size.inc();
+                self.size.verify();
+
+                return ok;
+            });
+        });
+
+        GsBool::FALSE
+    }
+
     /// Reports a corrupted state to the glitch handler.
     fn verify_integrity(&self) {
         self.root.verify();
         self.last_addr.verify();
         self.last_counter.verify();
         self.size.verify();
+    }
+
+    /// The last entry, decoded to be hashed.
+    fn last_entry(&self) -> Entry {
+        Entry::new(self.last_addr.get(), self.last_counter.get())
+    }
+
+    /// Stores a new root, and checks that it is stored.
+    fn set_root(&mut self, root: &Digest) {
+        self.root = SecBytes::from(root);
+        // A store that was cut short leaves a root without its check
+        // copy...
+        self.verify_integrity();
+        // ...and one that did not happen leaves the previous root, which
+        // is a valid one.
+        self.root.eq_bytes(root).assert_true();
+    }
+
+    /// Stores a new last entry, and checks that it is stored.
+    fn set_last_entry(&mut self, entry: Entry) {
+        self.last_addr.set(entry.addr);
+        self.last_counter.set(entry.counter);
+        // A store that did not happen leaves the previous entry, which is
+        // a valid one.
+        (self.last_addr.eq(entry.addr) & self.last_counter.eq(entry.counter)).assert_true();
     }
 }
 
