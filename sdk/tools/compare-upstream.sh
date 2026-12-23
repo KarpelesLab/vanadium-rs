@@ -31,8 +31,10 @@
 # The Rust guests that do not need more than upstream's streaming VM gives
 # then run on it too, with the same comparison: this is what shows that
 # upstream's packaging takes the images as the linker script makes them.
-# The echo guest is not among them: that machine reverses inside one page
-# only. The status is 0 if every case passes.
+# The echo guest is not among them: it is written for flat memory. That
+# machine reverses a buffer inside one page, and receives into the pages
+# that it holds when the call is made. The status is 0 if every case
+# passes.
 #
 # Needs: a C compiler for this host (CC, default cc), a RISC-V GCC with
 # newlib (RISCV_PREFIX, default riscv64-unknown-elf-), cargo with the
