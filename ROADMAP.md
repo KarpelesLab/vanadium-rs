@@ -5,15 +5,15 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestone 0 is done, nothing else is started.**
+Status: **milestones 0 and 3 are done; 1 and 4 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
 | 0 | [Scaffold](#0-scaffold) | done |
-| 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | not started |
+| 1 | [RV32IMC interpreter](#1-rv32imc-interpreter) | in progress |
 | 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | not started |
-| 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | not started |
-| 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | not started |
+| 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
+| 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | in progress |
 | 5 | [Streaming VM](#5-streaming-vm) | not started |
 | 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | not started |
 | 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | not started |
@@ -210,21 +210,24 @@ illegal instruction, `ebreak`, fuel exhaustion.
 
 ## 3. Platform trait and wire format
 
-Port of `platform.h`.
+Port of `platform.h` and of the structs of `stream.h`. Done: `platform`,
+`proof` and `wire`.
 
-- [ ] `Platform` trait: SHA-256 and HMAC-SHA256 over a list of segments,
-      AES-256-CBC in place, random bytes, device seed, manifest signature
-      verification, one synchronous exchange with the host.
-- [ ] The manifest verification returns a `GsBool`, not a `bool`:
+- [x] `Platform` trait: SHA-256 and HMAC-SHA256 over a list of segments,
+      AES-256-CBC of one page in place, random bytes, device seed,
+      manifest signature verification, one synchronous exchange with the
+      host.
+- [x] The manifest verification returns a `GsBool`, not a `bool`:
       upstream takes a `bool` from the platform and hardens the branch
       after it, which leaves the `bool` itself as a single point.
-- [ ] Key material is wiped on drop.
-- [ ] Manifest and every message of the protocol: types, parsing from and
-      serialization to bytes, little-endian, with exact length checks.
+- [x] Manifest and every message of the protocol, in both directions:
+      types, parsing from and serialization to bytes, little-endian, with
+      exact length checks. The commit and send requests are built in
+      place in a buffer of the caller; a parsed message borrows.
 
-Done when every message round-trips, and parses byte-identically to what
-upstream's C structs produce on a little-endian host (vectors generated
-once from the C code and checked in).
+Every message round-trips and is byte-identical to what upstream's C
+structs produce on a little-endian host: the vectors are generated from
+upstream's headers by `tools/wire-vectors/`.
 
 ## 4. Merkle anti-replay tree
 
@@ -251,7 +254,8 @@ Done when:
 Port of `memory.c`, `stream.c` and `keys.c`: the machine itself.
 
 - [ ] Keys: static key from the device seed and the app hash, dynamic keys
-      from the platform's random source; refusal to run without a seed.
+      from the platform's random source; refusal to run without a seed;
+      wiped on drop.
 - [ ] Application start: fetch the manifest, verify its signature, check
       its sections (alignment, order, `bss` inside data), derive keys,
       set up the caches and the tree, latch "initialized" last.
@@ -270,8 +274,9 @@ Port of `memory.c`, `stream.c` and `keys.c`: the machine itself.
       first touch.
 - [ ] Guest memory access for the CPU (sizes 1, 2 and 4 only) and for
       syscall buffers, page by page.
-- [ ] Send, receive and exit over the transport. A reply to "receive" is
-      clamped to the size the guest asked for.
+- [ ] Send, receive and exit over the transport. A reply to "receive"
+      longer than what the guest asked for is refused, as the wire format
+      already does.
 - [ ] Instruction fetch, including a 32-bit instruction that straddles two
       pages.
 - [ ] Run loop and hardened verdict, from milestone 2.
@@ -364,6 +369,17 @@ published, and both are gated.
 - [ ] `SECURITY.md`.
 - [ ] One real platform as an example (candidate: Keystone 3, which
       upstream targets).
+
+## Decisions taken
+
+1. **A parser accepts what upstream's honest host sends, and nothing
+   more.** Where upstream's own parser accepts more, the port refuses:
+   bytes after the 292 of a read-only page, a reply to "receive" longer
+   than asked, a non-empty reply to "send" or "exit". The list is in the
+   documentation of `wire`. An honest host cannot tell the difference.
+2. **The block cipher of the platform works on one page**, not on a
+   length: the core encrypts nothing else, and a length that is not a
+   multiple of the block size cannot be expressed.
 
 ## Decisions to take
 
