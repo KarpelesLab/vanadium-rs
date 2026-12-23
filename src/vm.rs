@@ -159,8 +159,9 @@
 //! * **The exit request** is sent in a branch that the halt state opens,
 //!   with what the halt state holds: see below. Upstream sends what the
 //!   call was given.
-//! * **The verdict** is a [`Verdict`], not an integer in which an exit
-//!   code and an error share the values -1 and -2.
+//! * **The verdict** is a [`Verdict`], which keeps an exit code and a
+//!   stop apart. Upstream's is an integer: the exit code, or a negative
+//!   error.
 //! * **Budget and reset** are additions.
 //!
 //! # Hardening
