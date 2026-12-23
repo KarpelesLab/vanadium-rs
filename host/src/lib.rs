@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | [`platform`] | the device: a software [`Platform`](vanadium_rs::platform::Platform), connected in process to a host | `vm/platforms/std/platform_*.c` |
 //! | [`test_keys`] | its keystore: fixed, public test keys | `platform_keystore.c` |
+//! | [`elf`] | the way in: from the ELF file of a guest to the specification of its application | `vm/tests/convertElf.py`, and the specification of `test_stream.c` |
 //! | [`package`] | the HSM: builds and signs an application package | `hsm_sim_create` |
 //! | [`server`] | the host: serves and stores the pages, and can be made dishonest | the page server of `hsm_sim.c` |
 //! | [`tree`] | the anti-replay tree that the host keeps | the tree of `hsm_sim.c` |
@@ -70,6 +71,7 @@
 //! `upstream` also builds upstream's VM with the programs of
 //! `host/tools/upstream/`, and runs it against the page server.
 
+pub mod elf;
 pub mod package;
 pub mod platform;
 pub mod server;
