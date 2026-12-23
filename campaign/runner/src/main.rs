@@ -121,9 +121,19 @@ USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
   --no-symbolize        do not call llvm-addr2line / llvm-symbolizer
   --trace ELF           debugging: run the image ELF without any fault and
                         print one line per executed instruction (pc, word,
-                        registers before it), then how the run ended
+                        registers before it), then how the run ended: the
+                        stop, the debug words, the actions done (a bit
+                        mask) and the bytes of the STATE object
   --trace-input HEX     the first input bytes of --trace; the others are
                         zero [default: all zero]
+  --trace-fault PC:WHAT[:N]
+                        one fault in the run of --trace, at the Nth time
+                        [default: the first] that the instruction at PC
+                        (hex) is reached. WHAT is the word skip, or the
+                        number of the instruction bit to flip. The line of
+                        the faulted instruction ends with << fault
+  --inputs              debugging: print the inputs of every scenario as
+                        hex, as --trace-input takes them, and exit
   -h, --help            this text
 
 Exit status: 0 pass, 1 a gated image lost to a single fault (more often than
@@ -141,6 +151,8 @@ struct Options {
     write_baseline_thumb: Option<PathBuf>,
     trace: Option<PathBuf>,
     trace_input: [u8; abi::INPUT_LEN],
+    trace_fault: Option<(u32, Fault, u64)>,
+    inputs: bool,
     configs: Vec<Config>,
     only: Vec<String>,
     reg_samples: u64,
@@ -214,6 +226,8 @@ fn parse_args() -> Result<Options, String> {
     let mut write_baseline_thumb = None;
     let mut trace = None;
     let mut trace_input = [0; abi::INPUT_LEN];
+    let mut trace_fault = None;
+    let mut inputs = false;
     let mut configs = None;
     let mut only = Vec::new();
     let mut reg_samples = None;
@@ -266,6 +280,8 @@ fn parse_args() -> Result<Options, String> {
             "--baseline-thumb" => baseline_thumb = Some(value(&arg)?.into()),
             "--write-baseline-thumb" => write_baseline_thumb = Some(value(&arg)?.into()),
             "--trace" => trace = Some(value(&arg)?.into()),
+            "--trace-fault" => trace_fault = Some(parse_trace_fault(&value(&arg)?)?),
+            "--inputs" => inputs = true,
             "--trace-input" => {
                 let text = value(&arg)?;
                 let bad = || format!("--trace-input: '{text}' is not hex bytes");
@@ -338,6 +354,8 @@ fn parse_args() -> Result<Options, String> {
         write_baseline_thumb,
         trace,
         trace_input,
+        trace_fault,
+        inputs,
         configs: match configs {
             Some(configs) => configs,
             None => default_configs
@@ -1374,8 +1392,53 @@ fn print_table(title: &str, results: &[ConfigResult], cell: impl Fn(&VictimResul
     }
 }
 
+/// `--trace-fault`: `PC:skip` or `PC:BIT`, with `:N` for the Nth time.
+fn parse_trace_fault(text: &str) -> Result<(u32, Fault, u64), String> {
+    let bad = || format!("--trace-fault: '{text}' is not PC:skip or PC:BIT, with an optional :N");
+    let mut parts = text.split(':');
+    let pc = parts.next().and_then(|pc| u32::from_str_radix(pc, 16).ok());
+    let what = match parts.next() {
+        Some("skip") => Some(Fault::Skip),
+        Some(bit) => bit
+            .parse()
+            .ok()
+            .filter(|bit| *bit < 32)
+            .map(Fault::FlipInsn),
+        None => None,
+    };
+    let nth = parts.next().map_or(Some(1), |nth| nth.parse().ok());
+    match (pc, what, nth, parts.next()) {
+        (Some(pc), Some(what), Some(nth), None) if nth > 0 => Ok((pc, what, nth)),
+        _ => Err(bad()),
+    }
+}
+
+/// `--inputs`: the inputs of every scenario, as `--trace-input` takes them.
+fn print_inputs() {
+    for scenario in SCENARIOS.iter() {
+        println!("{}", scenario.title);
+        let attacks = scenario.cases.iter().map(|case| (case.label, &case.input));
+        let honest = scenario.legit.iter().map(|input| ("honest", input));
+        for (label, input) in attacks.chain(honest) {
+            let used = input
+                .iter()
+                .rposition(|&byte| byte != 0)
+                .map_or(0, |last| last + 1);
+            let hex: String = input[..used]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!("  {label} [{}]\n    {hex}", merkle::describe(input));
+        }
+    }
+}
+
 /// `--trace`: the fault-free run of one image, one line per instruction.
-fn trace(path: &Path, input: [u8; abi::INPUT_LEN]) -> Result<(), String> {
+fn trace(
+    path: &Path,
+    input: [u8; abi::INPUT_LEN],
+    fault: Option<(u32, Fault, u64)>,
+) -> Result<(), String> {
     use std::io::Write;
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let image = Image::parse(&data).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1386,6 +1449,7 @@ fn trace(path: &Path, input: [u8; abi::INPUT_LEN]) -> Result<(), String> {
         Arch::Riscv32 => 1..32,
         Arch::Thumbv6m => 0..17,
     };
+    let mut reached = 0;
     let stop = loop {
         if machine.steps >= 50_000_000 {
             break "timeout".to_string();
@@ -1395,13 +1459,38 @@ fn trace(path: &Path, input: [u8; abi::INPUT_LEN]) -> Result<(), String> {
         for reg in registers.clone().filter(|reg| *reg != 15) {
             line.push_str(&format!(" {:08x}", machine.x[reg]));
         }
+        let mut now = None;
+        if let Some((pc, what, nth)) = fault
+            && pc == machine.pc
+        {
+            reached += 1;
+            if reached == nth {
+                now = Some(what);
+                line.push_str(" << fault");
+            }
+        }
         writeln!(out, "{line}").map_err(|e| e.to_string())?;
-        if let Err(stop) = machine.step(&image.flash, None, &mut unused) {
+        if let Err(stop) = machine.step(&image.flash, now, &mut unused) {
             break format!("{stop:?}");
         }
     };
     writeln!(out, "stop {stop} after {} instructions", machine.steps).map_err(|e| e.to_string())?;
-    writeln!(out, "debug {:08x?}", machine.debug).map_err(|e| e.to_string())
+    writeln!(out, "debug {:08x?}", machine.debug).map_err(|e| e.to_string())?;
+    writeln!(out, "actions {:04x}", machine.actions).map_err(|e| e.to_string())?;
+    // The bytes of the trusted state, if the image has one.
+    let state = image
+        .objects
+        .iter()
+        .find(|symbol| symbol.name == "STATE" || symbol.name.ends_with("::STATE"))
+        .and_then(|symbol| {
+            let start = symbol.addr.wrapping_sub(abi::RAM_BASE) as usize;
+            machine.ram.get(start..start + symbol.size as usize)
+        });
+    if let Some(bytes) = state {
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        writeln!(out, "state {hex}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// `--cost`: build every configuration and measure the fault-free runs
@@ -1690,8 +1779,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if options.inputs {
+        print_inputs();
+        return ExitCode::SUCCESS;
+    }
     if let Some(path) = &options.trace {
-        return match trace(path, options.trace_input) {
+        return match trace(path, options.trace_input, options.trace_fault) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("error: {message}");
@@ -1786,4 +1879,35 @@ fn main() -> ExitCode {
         println!("\ncost report written to {}", path.display());
     }
     ExitCode::from(status)
+}
+
+#[cfg(test)]
+mod trace_fault_tests {
+    use super::{Fault, parse_trace_fault};
+
+    #[test]
+    fn reads_a_place_a_fault_and_an_occurrence() {
+        assert_eq!(
+            parse_trace_fault("20000152:skip"),
+            Ok((0x2000_0152, Fault::Skip, 1))
+        );
+        assert_eq!(
+            parse_trace_fault("200000f4:29:3"),
+            Ok((0x2000_00f4, Fault::FlipInsn(29), 3))
+        );
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_fault() {
+        for text in [
+            "",
+            "20000152",
+            "xyz:skip",
+            "20000152:32",
+            "20000152:skip:0",
+            "1:2:3:4",
+        ] {
+            assert!(parse_trace_fault(text).is_err(), "{text}");
+        }
+    }
 }
