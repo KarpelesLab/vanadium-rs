@@ -17,7 +17,8 @@
 //! another table, with these and its own, and the dispatch is the same.
 //! The calls reach the machine through the [`Machine`] trait.
 //!
-//! This is the port of upstream's `vm/src/ecall_dispatcher.c` and
+//! This is the port of upstream's `vm/src/ecall_dispatcher.c`,
+//! `vm/src/ecall_debug.c`, `vm/src/ecall_keccak256.c` and
 //! `vm/src/ecall_demo.c`, and [`Machine`] is the part of `vm/src/ecall.h`
 //! that upstream's calls are linked with.
 //!
@@ -31,8 +32,10 @@
 //! | [30](number::HOST_ADD) | [`host_add`] | `a0`: a number | the number plus 100 |
 //! | [31](number::REVERSE) | [`reverse`] | `a0`: address, `a1`: size | unchanged |
 //!
-//! The numbers 1 (debug) and 10 to 12 (keccak256) are upstream's too, and
-//! are not served yet: [`number`] has them, the table has not.
+//! The numbers 1 (debug) and 10 to 12 (keccak256) are upstream's too.
+//! Their calls are [`debug()`], [`keccak256_init`], [`keccak256_update`]
+//! and [`keccak256_final`]; the table of upstream's calls does not have
+//! them yet.
 //!
 //! # Results
 //!
@@ -44,6 +47,77 @@
 //! of the C types of the host (`bool`, `size_t`, a pointer), so how many
 //! bytes a result overwrites there follows the host. Here it is 32 bits,
 //! whatever the host: a guest reads the same `a0` on every device.
+//!
+//! A call that answers yes or no and fails leaves 0, and stops the guest:
+//! the 0 is for whoever looks at the registers afterwards.
+//!
+//! # The context of a hash
+//!
+//! Keccak-256 is computed by the machine, and the state of a hash is kept
+//! by the guest between the calls: [`KECCAK256_CONTEXT_SIZE`] bytes of its
+//! memory, which the three calls read, and which
+//! [init](keccak256_init) and [update](keccak256_update) write. The
+//! layout is that of upstream's `SHA3_CTX` (`vm/thirdparty/sha3/sha3.h`),
+//! which a guest knows as `sha3_ctx_t`: 400 bytes without padding,
+//! little-endian, for a 32-bit guest as for the hosts upstream is built
+//! on.
+//!
+//! | Offset | Size | Field | What it holds |
+//! |---|---|---|---|
+//! | 0 | 200 | `hash` | the state of the sponge: 25 words of 64 bits |
+//! | 200 | 192 | `message` | in its first 136 bytes, the bytes of the message that do not make a block yet |
+//! | 392 | 4 | `rest` | how many bytes wait in `message` |
+//! | 396 | 4 | `block_size` | 136: the rate of Keccak-256, in bytes |
+//!
+//! The format is part of the guest ABI: a guest may copy a context, and
+//! end two hashes that started as one.
+//!
+//! The guest is not trusted with it. An update or a final takes a context
+//! that these calls can have written, and no other:
+//!
+//! 1. `block_size` is 136;
+//! 2. `rest` is below 136;
+//! 3. the 56 bytes of `message` after its first 136 are zero.
+//!
+//! The first two are compared in the hardened domain, and the answer is
+//! what opens the rest of the call: `rest` is then an offset in a buffer
+//! of the host. The 200 bytes of `hash` and the first 136 of `message`
+//! are data, which every value is acceptable for: whatever they hold, a
+//! call reads and writes the context, the message and the digest, and
+//! nothing else.
+//!
+//! A context that is refused stops the guest with [`Trap::Syscall`], in
+//! the branch that refuses, and nothing is written to its memory.
+//!
+//! After an update, byte `i` of `message`, for `i` below 136, is the last
+//! byte of the message that came at offset `i` of a block: the first
+//! `rest` bytes are those that wait, and the others are left from blocks
+//! that are absorbed, where no call reads them before it writes them.
+//!
+//! ## Differences from upstream
+//!
+//! * The port refuses a context whose block size is not the rate of
+//!   Keccak-256, whose `rest` is not below it, or whose `message` has a
+//!   byte that is not zero after its first 136. Upstream's library also
+//!   computes the other hashes of its family, with other block sizes,
+//!   and marks in `rest` a hash that has ended; the three calls never
+//!   write either to guest memory.
+//! * An update of no byte checks its context as any other update does.
+//! * An update reads its message from the machine in pieces of at most a
+//!   block, and each piece is decided by the machine on its own. On a
+//!   machine that takes a buffer in one section, a message over two
+//!   sections that touch is hashed if no piece is over both; upstream's
+//!   harness asks for the whole message at once.
+//! * A message whose last byte has no address is refused.
+//! * Every byte of a message goes through `message`. Upstream's library
+//!   absorbs a block where it lies, without the copy, when the machine
+//!   hands it whole at a host address that is a multiple of 8: `message`
+//!   then keeps, after its first `rest` bytes, bytes of an older block.
+//!   Which blocks those are follows the machine and the host. The port
+//!   leaves what upstream leaves when no block is absorbed where it
+//!   lies, and the same digest in every case.
+//! * With the `debug` feature, the machine is handed all the bytes of a
+//!   debug call; upstream prints them up to the first zero byte.
 //!
 //! # Hardening
 //!
@@ -67,30 +141,56 @@
 //! The calls themselves are not hardened, except where they take a
 //! decision that protects the host. What a call may read and write in
 //! guest memory is decided by the machine, behind [`Machine`].
+//!
+//! Three decisions of the calls protect the host, and are taken in the
+//! hardened domain, the access they open in the same block:
+//!
+//! * the size of a debug text, which bounds the bytes of the guest in a
+//!   buffer of the host;
+//! * the block size and the count of waiting bytes of a hash context,
+//!   which the guest keeps: an update or a final uses that count as an
+//!   offset in a buffer of the host;
+//! * the end of each piece of a message in that buffer, and of each
+//!   round of a reverse in its own.
+//!
+//! The hash itself is plain: the permutation, the padding, and the loop
+//! that reads a message piece by piece. A fault there gives the guest
+//! another digest of its own data, as a fault in its arithmetic would,
+//! and nothing of the host depends on a digest of the guest.
 
 use glitchshield::consts::ENUM_12;
 use glitchshield::{FlowSig, GsBool, Sealed, SecU32, SecUsize, gs_if};
 
 use crate::cpu::{Cpu, Trap, reg};
 
+mod debug;
 mod demo;
+mod keccak;
+#[cfg(test)]
+mod on_flat;
 #[cfg(test)]
 mod tests;
 
+pub use debug::{DEBUG_MAX_SIZE, debug};
 pub use demo::{host_add, reverse};
+pub use keccak::{
+    KECCAK256_CONTEXT_SIZE, KECCAK256_DIGEST_SIZE, keccak256_final, keccak256_init,
+    keccak256_update,
+};
 
 /// The numbers of the system calls: what the guest puts in `t0`. Upstream's
 /// `mini-c-sdk/api/ecall-nr.h`.
 pub mod number {
-    /// Prints a message of the guest. Not served yet.
+    /// Prints a text of the guest: [`debug`](super::debug()).
     pub const DEBUG: u32 = 1;
     /// Ends the guest: [`exit`](super::exit).
     pub const EXIT: u32 = 2;
-    /// Starts a Keccak-256 hash. Not served yet.
+    /// Starts a Keccak-256 hash: [`keccak256_init`](super::keccak256_init).
     pub const KECCAK256_INIT: u32 = 10;
-    /// Adds a message to a Keccak-256 hash. Not served yet.
+    /// Adds a message to a Keccak-256 hash:
+    /// [`keccak256_update`](super::keccak256_update).
     pub const KECCAK256_UPDATE: u32 = 11;
-    /// Ends a Keccak-256 hash. Not served yet.
+    /// Ends a Keccak-256 hash: [`keccak256_final`](super::keccak256_final).
     pub const KECCAK256_FINAL: u32 = 12;
     /// Sends a buffer to the host: [`send`](super::send).
     pub const SEND: u32 = 20;
@@ -124,6 +224,8 @@ const SLOT: Sealed = FlowSig::seal(&[STEP_AUTHORIZED], 0);
 /// The first five methods are the functions that upstream's calls are
 /// linked with (`copy_guest_buffer`, `copy_host_buffer`, `send_impl`,
 /// `recv_impl`, `exit_impl`). The sixth is how a refusal stops the guest.
+/// The last one, [`debug`](Machine::debug), is where the text of a debug
+/// call goes: a machine that has no use for it leaves it out.
 ///
 /// # For implementers
 ///
@@ -180,6 +282,18 @@ pub trait Machine {
     /// ([`Halt::trap`](crate::halt::Halt::trap)), where the first cause
     /// stays.
     fn trap(&mut self, trap: Trap, code: u32);
+
+    /// The guest has a text for whoever debugs it: the bytes of one
+    /// [debug call](debug()), as they are in guest memory, at most
+    /// [`DEBUG_MAX_SIZE`] of them. Upstream's `printf` in `sys_debug`.
+    ///
+    /// The call is only made in a build with the `debug` feature of this
+    /// crate. The default drops the text: a machine that prints it, or
+    /// keeps it, has its own. The text is the guest's, and is not to be
+    /// trusted: it is no string of any encoding, and it may be long.
+    fn debug(&mut self, text: &[u8]) {
+        let _ = text;
+    }
 }
 
 /// What serves a system call on a machine `M`.

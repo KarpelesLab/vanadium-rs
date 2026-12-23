@@ -25,6 +25,11 @@ include = ["/src/**", "/README.md", "/LICENSE", "/NOTICE", "/Cargo.toml"]
 # The fault-injection countermeasures of the security perimeter.
 glitchshield = "0.2"
 
+[features]
+# The debug call hands the text of the guest to the machine. Without it
+# the call is served and does nothing.
+debug = []
+
 [dev-dependencies]
 # SHA-256, HMAC and AES-CBC for the software platform of the unit tests
 # (src/testutil.rs). Never a dependency of the library itself.

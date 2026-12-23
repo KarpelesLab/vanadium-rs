@@ -16,7 +16,9 @@
 //!   else.
 //! * The **system calls** are those of the table the embedder gives,
 //!   behind the dispatch of [`ecall`]. Send and receive
-//!   work on two host buffers.
+//!   work on two host buffers, and the text of the debug calls is kept
+//!   in a third one if the embedder gives it
+//!   ([`Flat::collect_debug`]).
 //! * The **run loop** ([`Flat::run`]) executes the guest until it halts
 //!   or its fuel runs out, and returns the verdict of
 //!   [`halt`](crate::halt).
@@ -384,6 +386,11 @@ pub struct Flat<'a> {
     after: u32,
     /// The system calls of this machine.
     syscalls: &'a [Syscall<Self>],
+    /// Where the text of the debug calls is kept: empty, unless the
+    /// embedder gave a buffer ([`Flat::collect_debug`]).
+    debug: &'a mut [u8],
+    /// How many bytes of `debug` hold text.
+    printed: usize,
 }
 
 impl<'a> Flat<'a> {
@@ -408,6 +415,8 @@ impl<'a> Flat<'a> {
             sent: 0,
             after: 0,
             syscalls,
+            debug: &mut [],
+            printed: 0,
         };
         // Last, when everything the run relies on is in place.
         machine.halt.start();
@@ -441,6 +450,24 @@ impl<'a> Flat<'a> {
     /// [`run`](Self::run).
     pub fn halt(&self) -> &Halt {
         &self.halt
+    }
+
+    /// Keeps the text of the debug calls in `buffer`, from its start. A
+    /// text that does not fit is cut where the buffer ends, and what
+    /// comes after it is dropped: a debug call does not fail for it.
+    ///
+    /// Without a buffer the text is dropped. There is a text to keep in a
+    /// build with the `debug` feature of this crate only: see
+    /// [`ecall::debug`](ecall::debug()).
+    pub fn collect_debug(&mut self, buffer: &'a mut [u8]) {
+        self.debug = buffer;
+        self.printed = 0;
+    }
+
+    /// The text of the debug calls so far, one call after the other: the
+    /// start of the buffer of [`collect_debug`](Self::collect_debug).
+    pub fn debug_text(&self) -> &[u8] {
+        self.debug.get(..self.printed).unwrap_or(&[])
     }
 }
 
@@ -602,5 +629,26 @@ impl Machine for Flat<'_> {
 
     fn trap(&mut self, trap: Trap, code: u32) {
         self.halt.trap(trap, code);
+    }
+
+    /// Appends the text to the buffer of [`Flat::collect_debug`], as far
+    /// as it fits.
+    ///
+    /// What is copied is what the buffer has room for: this bounds a
+    /// write to host memory, and is compared in the hardened domain.
+    fn debug(&mut self, text: &[u8]) {
+        let room = self.debug.len().saturating_sub(self.printed);
+        let count = text.len().min(room);
+        gs_if!((SecUsize::from(count).le(room)) {
+            let (Some(to), Some(from)) = (
+                range_mut(self.debug, self.printed, count),
+                text.get(..count),
+            ) else {
+                // Not reached: the bytes fit, and the text has them.
+                return;
+            };
+            copy(to, from);
+            self.printed = self.printed.wrapping_add(count);
+        });
     }
 }
