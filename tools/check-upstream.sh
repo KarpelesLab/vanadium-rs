@@ -67,6 +67,9 @@ fi
 echo "== upstream's VM against the page server of host/"
 VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test upstream
 
+echo "== the streaming VM against upstream's host"
+VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test vm_upstream
+
 echo "== upstream's VM, served by the command-line tool of host/"
 VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test cli run_serves_upstreams_vm
 

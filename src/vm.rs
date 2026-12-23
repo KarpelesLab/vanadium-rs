@@ -315,6 +315,10 @@ impl<P, const CODE: usize, const STACK: usize, const DATA: usize> Vm<P, CODE, ST
     /// executes nothing, and its verdict reads
     /// [`Outcome::NotStarted`](crate::halt::Outcome::NotStarted).
     ///
+    /// The VM owns its platform. A `&mut P` is a platform too: an
+    /// embedder that keeps the platform lends it with
+    /// `Vm::new(&mut platform)`.
+    ///
     /// The sizes of the caches are those of the type that is asked for:
     /// `let vm: Vm<_> = Vm::new(platform);` has 4 slots a cache, and
     /// `Vm::<_, 2, 2, 8>::new(platform)` has 2 for the code, 2 for the

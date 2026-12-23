@@ -132,3 +132,49 @@ pub trait Platform {
     /// every byte of the reply as hostile until it is authenticated.
     fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError>;
 }
+
+/// A platform lent to the VM: the embedder keeps the value, and has it
+/// back when the VM is dropped.
+impl<P: Platform + ?Sized> Platform for &mut P {
+    fn sha256(&mut self, parts: &[&[u8]]) -> [u8; SHA256_SIZE] {
+        (**self).sha256(parts)
+    }
+
+    fn hmac_sha256(&mut self, key: &[u8], parts: &[&[u8]]) -> [u8; SHA256_SIZE] {
+        (**self).hmac_sha256(key, parts)
+    }
+
+    fn aes256_cbc_encrypt(
+        &mut self,
+        key: &[u8; AES256_KEY_SIZE],
+        iv: &[u8; AES_BLOCK_SIZE],
+        page: &mut [u8; PAGE_SIZE],
+    ) {
+        (**self).aes256_cbc_encrypt(key, iv, page);
+    }
+
+    fn aes256_cbc_decrypt(
+        &mut self,
+        key: &[u8; AES256_KEY_SIZE],
+        iv: &[u8; AES_BLOCK_SIZE],
+        page: &mut [u8; PAGE_SIZE],
+    ) {
+        (**self).aes256_cbc_decrypt(key, iv, page);
+    }
+
+    fn random(&mut self, buf: &mut [u8]) {
+        (**self).random(buf);
+    }
+
+    fn device_seed(&mut self, seed: Seed) -> Result<[u8; SEED_SIZE], SeedUnavailable> {
+        (**self).device_seed(seed)
+    }
+
+    fn manifest_verify(&mut self, manifest: &[u8], signature: &[u8]) -> GsBool {
+        (**self).manifest_verify(manifest, signature)
+    }
+
+    fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError> {
+        (**self).exchange(request, response)
+    }
+}

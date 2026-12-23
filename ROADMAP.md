@@ -5,7 +5,7 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0 to 4 are done; 5, 6, 7 and 8 are in progress.**
+Status: **milestones 0 to 6 are done: the VM runs upstream's applications against upstream's host, and upstream's VM runs against the host of this repository. 7 and 8 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
@@ -14,8 +14,8 @@ Status: **milestones 0 to 4 are done; 5, 6, 7 and 8 are in progress.**
 | 2 | [Hardened perimeter on flat memory](#2-hardened-perimeter-on-flat-memory) | done |
 | 3 | [Platform trait and wire format](#3-platform-trait-and-wire-format) | done |
 | 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
-| 5 | [Streaming VM](#5-streaming-vm) | in progress |
-| 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | in progress |
+| 5 | [Streaming VM](#5-streaming-vm) | done |
+| 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | done |
 | 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | in progress |
 | 8 | [Fault-injection evidence](#8-fault-injection-evidence) | in progress |
 | 9 | [Towards 0.1](#9-towards-01) | not started |
@@ -288,9 +288,9 @@ Milestone 8 measures whether it pays.
 
 ## 5. Streaming VM
 
-Port of `memory.c`, `stream.c` and `keys.c`: the machine itself. The
-paged memory is done: `pager`. The machine that joins it to the
-interpreter, the system calls and the halt state is not.
+Port of `memory.c`, `stream.c` and `keys.c`: the machine itself. Done:
+`pager` is the paged memory, and `vm` joins it to the interpreter, the
+system calls and the halt state.
 
 - [x] Keys: static key from the device seed and the app hash, dynamic keys
       from the platform's random source; refusal to run without a seed;
@@ -320,8 +320,14 @@ interpreter, the system calls and the halt state is not.
       because the copy may request and commit pages.
 - [x] Instruction fetch, including a 32-bit instruction that straddles two
       pages and a 16-bit instruction in the last two bytes of the code.
-- [ ] The machine: `cpu::Bus` on the pager, the system calls of
-      milestone 2 on its buffers, the run loop and the hardened verdict.
+- [x] The machine, `vm::Vm`: one value that owns the processor, the
+      pager, the halt state and the platform. `cpu::Bus` and
+      `ecall::Machine` on the pager, the run loop of the flat machine
+      (one piece of code for both), the hardened verdict. Every refusal
+      of the pager stops the guest with a cause, in the branch that
+      refuses. The host is told of an exit, and only inside the branch
+      that the verdict opens; of a stop it is told nothing, as upstream.
+      A run can be given a budget of instructions and resumed.
 
 Verified, the pager alone, in unit tests with a small host:
 
@@ -343,9 +349,13 @@ Verified, the pager alone, in unit tests with a small host:
 
 With 4 slots per cache the pager is 4 888 bytes: 12 slots of 272 bytes,
 the 1 349-byte transport buffer, and 275 bytes of keys, sections, tree
-and state. A receive takes another 1 349 bytes of stack while it runs.
+and state. The whole VM is 5 064 bytes. A run takes about 2.6 KB of
+stack at its deepest, a receive into a page that has to be created,
+1 349 bytes of which are the reply (thumbv6m, from the frame sizes of
+one compiler version, the platform's own functions left out).
 
-Done when the tests of milestone 6 pass.
+The tests of milestone 6 pass. The VM's own unit tests reach every halt
+cause, and run 6 000 seeded guests and lying hosts without a panic.
 
 ## 6. Reference platform and host simulator
 
@@ -381,12 +391,30 @@ Verified, the host side, without the Rust VM:
   the host. This test builds upstream's C code: it runs when
   `VANADIUM_UPSTREAM_DIR` names a checkout, and not in CI.
 
-Still to do, with the VM of milestone 5:
+Verified, the VM of milestone 5 against both hosts:
 
-- [ ] The same three runs with the Rust VM against `PageServer`:
-      allocation application, flipped bit, replay.
-- [ ] The Rust VM against upstream's C host simulator. With the run
-      above, this is the test of rule 1.
+- against `PageServer` (in CI): the allocation application exits with
+  code 0 and the checksum sent, after 403 page requests and 1 198
+  commits; a flipped bit is refused by the MAC, a stale page with an
+  honest proof by the tree, and no exit reaches the host;
+- **the same exchanges as upstream's VM**: given the random bytes that
+  upstream's VM was given, the Rust VM sends the requests of two
+  recorded sessions of upstream's VM byte for byte, in order (132 and
+  12 exchanges), keys, ciphertexts and MACs included;
+- a host that lies once, at each exchange of a run in turn (a flipped
+  bit, a cut reply, an earlier reply to the same or to another request,
+  a transport error): the run ends as the honest one does, or the guest
+  is stopped and no exit reaches the host; never another result;
+- against upstream's C host simulator (with `VANADIUM_UPSTREAM_DIR`):
+  the allocation application exits with code 0 after the same 403 and
+  1 198, and upstream's own two tampering hosts are refused, by the MAC
+  and by the tree. With upstream's VM against `PageServer`, this is the
+  test of rule 1;
+- the example guests of the SDK, packaged from their ELF files, give on
+  the VM what they give on the flat machine of the runner: hello, echo
+  at 20 sizes up to 4 096 bytes across pages, the allocation, a panic,
+  and three ways of being stopped. The guests that hash or print wait
+  for those system calls (milestone 7).
 
 ## 7. Syscalls and guest SDK
 

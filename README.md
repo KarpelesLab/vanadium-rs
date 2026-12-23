@@ -16,9 +16,13 @@ interpreter. See [Acknowledgements](#acknowledgements).
 
 ## Status
 
-**Work in progress: the crate cannot run an application yet.** The parts
-below are ported and tested against upstream's C code; the machine that
-puts them together is not.
+**Work in progress, and not reviewed: do not protect anything with it
+yet.** The machine is there. It runs upstream's applications against
+upstream's host with, byte for byte, the requests that upstream's VM
+sends, and upstream's VM runs against the host of this repository. What
+is not there yet: the Keccak-256 and debug system calls, the measure of
+what the hardening is worth under injected faults for anything but the
+Merkle tree, and a review of the API.
 
 | Module | What it is | Checked against upstream |
 |---|---|---|
@@ -27,6 +31,7 @@ puts them together is not.
 | `merkle`, `proof` | The device's side of the anti-replay tree: root, size and last entry, updated on proofs | The answers and roots of upstream's tree for the same operations |
 | `halt`, `ecall`, `flat` | The hardened perimeter on flat memory: section mapper, system-call dispatch, latched halt state and verdict | The state that upstream's hardened harness leaves after 247 programs |
 | `pager` | Guest memory in authenticated, encrypted pages that the host keeps: keys, page cache, request and commit | The requests and the final state of a recorded session of upstream's device |
+| `vm` | The machine: processor, paged memory, system calls and halt state as one value, started from a signed manifest and run to a hardened verdict | The exchanges of recorded sessions of upstream's VM, byte for byte; upstream's host simulator |
 | `platform` | The trait an integrator implements: SHA-256, HMAC, AES, random, device seed, signature check, transport | |
 
 Around the crate, in the repository and not published: `host/` (the
@@ -39,11 +44,11 @@ There is no API stability before 0.1. The plan, milestone by milestone,
 with what was verified at each, is in
 [ROADMAP.md](https://github.com/KarpelesLab/vanadium-rs/blob/master/ROADMAP.md).
 
-## What is planned
+## Design
 
-The goal is the same machine as upstream, with the same guest ABI and the
-same host protocol, so that applications and hosts written for ph-vanadium
-work with this port:
+The same machine as upstream, with the same guest ABI and the same host
+protocol, so that applications and hosts written for ph-vanadium work
+with this port:
 
 * **An RV32IMC interpreter small enough for a secure element.** Upstream
   was designed for a smartcard chip with about 10 KB of RAM left for

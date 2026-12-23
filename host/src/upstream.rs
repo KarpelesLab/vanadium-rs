@@ -96,7 +96,8 @@ impl Programs {
         &self.dir
     }
 
-    /// The path of the program `name`: `vm`, `vectors` or `test_tamper`.
+    /// The path of the program `name`: `vm`, `host`, `vectors` or
+    /// `test_tamper`.
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }

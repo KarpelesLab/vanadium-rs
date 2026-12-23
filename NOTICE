@@ -113,6 +113,16 @@ What was derived from which upstream file, and what was changed:
   memory.c, merkle.c, keys.c and platforms/std/hsm_sim.c, run by
   tools/pager-vectors/, which includes and links upstream sources from a
   checkout at build time and copies none.
+- src/vm.rs, from vm/src/stream.c (struct app_s, stream_init_app,
+  stream_run_app, stream_halt, exit_impl, send_impl, recv_impl and the
+  two buffer copies). The globals became one value that owns its
+  platform; causes and details are those of the flat machine; a budget,
+  a reset and a fatal report on request were added.
+- src/vm/run.rs, from stream_run_app of vm/src/stream.c and vh_run of
+  vm/tests/hardening/mapper_protected.c: one loop for both machines.
+- src/vm/tests.rs and src/vm/tests/ (tests only): scenarios of
+  vm/tests/streaming/test_stream.c and test_tamper.c, with the programs
+  of vm/tests/hardening/test_programs.h; rewritten.
 - src/testutil.rs (tests only): the two fixed test keys of
   vm/platforms/std/platform_keystore.c.
 
@@ -171,6 +181,11 @@ In host/ (the crate vanadium-rs-host, which is not published):
   unchanged.
 - host/testdata/*.txt (tests only): output of upstream's hsm_sim.c and
   VM, run by host/tools/upstream/.
+- host/tests/vm.rs and host/tests/vm_upstream.rs (tests only): the
+  scenarios of vm/tests/streaming/test_stream.c and test_tamper.c.
+- host/tools/upstream/host.c: the application of
+  vm/tests/streaming/test_stream.c; it includes
+  vm/tests/streaming/test_tamper.c for its two hosts, and copies none.
 
 In campaign/ (the fault-injection campaign, which is not published):
 
