@@ -267,38 +267,64 @@ Milestone 8 measures whether it pays.
 
 ## 5. Streaming VM
 
-Port of `memory.c`, `stream.c` and `keys.c`: the machine itself.
+Port of `memory.c`, `stream.c` and `keys.c`: the machine itself. The
+paged memory is done: `pager`. The machine that joins it to the
+interpreter, the system calls and the halt state is not.
 
-- [ ] Keys: static key from the device seed and the app hash, dynamic keys
+- [x] Keys: static key from the device seed and the app hash, dynamic keys
       from the platform's random source; refusal to run without a seed;
-      wiped on drop.
-- [ ] Application start: fetch the manifest, verify its signature, check
-      its sections (alignment, order, `bss` inside data), derive keys,
-      set up the caches and the tree, latch "initialized" last.
-- [ ] Page cache: three caches (code, stack, data), sorted, binary search,
+      wiped on drop and on reset.
+- [x] Application start: fetch the manifest, verify its signature, check
+      its version and its sections (alignment, order, `bss` inside data),
+      derive keys, set up the caches and the tree, latch "started" last.
+- [x] Page cache: three caches (code, stack, data), sorted, binary search,
       eviction. Plain find, hardened authorize: the index that the search
       returns is re-validated before it is used.
-- [ ] Section classification and the read-only rule, hardened.
-- [ ] Page request: MAC, then for a read-only page the counter must be 0,
+- [x] Section classification and the read-only rule, hardened.
+- [x] Page request: MAC, then for a read-only page the counter must be 0,
       for a writeable page the Merkle proof; only then decryption; only
       then the cache slot is written. Nothing from the host reaches a
       cache slot before every check has passed.
-- [ ] Page commit: refusal for a read-only address, hardened counter
+- [x] Page commit: refusal for a read-only address, hardened counter
       increment with refusal at wrap, encrypt, MAC, exchange, tree update,
-      and only then the new counter is stored.
-- [ ] Heap and stack growth: zero pages are created and committed on
+      and only then the new counter is stored. A commit that the host
+      did not acknowledge stops the pager.
+- [x] Heap and stack growth: zero pages are created and committed on
       first touch.
-- [ ] Guest memory access for the CPU (sizes 1, 2 and 4 only) and for
-      syscall buffers, page by page.
-- [ ] Send, receive and exit over the transport. A reply to "receive"
-      longer than what the guest asked for is refused, as the wire format
-      already does.
-- [ ] Instruction fetch, including a 32-bit instruction that straddles two
-      pages.
-- [ ] Run loop and hardened verdict, from milestone 2.
+- [x] Guest memory access for the CPU (sizes 1, 2 and 4 only, inside one
+      page) and for syscall buffers, page by page.
+- [x] Send, receive and exit over the transport. A reply to "receive"
+      longer than what the guest asked for is refused. The reply is kept
+      in a buffer of its own while its bytes are copied to guest memory,
+      because the copy may request and commit pages.
+- [x] Instruction fetch, including a 32-bit instruction that straddles two
+      pages and a 16-bit instruction in the last two bytes of the code.
+- [ ] The machine: `cpu::Bus` on the pager, the system calls of
+      milestone 2 on its buffers, the run loop and the hardened verdict.
 
-Done when the tests of milestone 6 pass; this milestone has no test of its
-own beyond unit tests of the cache.
+Verified, the pager alone, in unit tests with a small host:
+
+- 9 500 accesses over four cache geometries, each compared with a plain
+  model of guest memory; the device's tree and the host's agree at the
+  end;
+- every refusal (signature, each manifest field, seed, transport, length,
+  a flipped bit in data, counter or MAC, a stale page with the proof that
+  was right for it, a spoiled proof, another address, a refused commit,
+  the counter at its maximum, a store to code, an address outside every
+  section) leaves the state and the caches as they were;
+- the IV, the ciphertext, the MAC and the static key are upstream's byte
+  for byte, and for a recorded session of upstream's device with
+  upstream's host (74 operations, 62 exchanges) the pager sends the same
+  requests and ends with the same tree, pages, counters and next
+  eviction;
+- 14 000 arbitrary replies and 7 000 arbitrary manifests: no panic, and
+  nothing refused reaches a cache slot.
+
+With 4 slots per cache the pager is 4 888 bytes: 12 slots of 272 bytes,
+the 1 349-byte transport buffer, and 275 bytes of keys, sections, tree
+and state. A receive takes another 1 349 bytes of stack while it runs.
+
+Done when the tests of milestone 6 pass.
 
 ## 6. Reference platform and host simulator
 
@@ -440,7 +466,31 @@ published, and both are gated.
    ignored, a compressed shift by 32 or more shifts by the low 5 bits,
    `c.addi16sp` with a zero immediate runs. Refusing them is a change of
    the guest ABI, to take or leave as a whole.
-6. **Crate layout: a workspace.** The published crate is the device
+6. **A free cache slot has a marker of its own**, `u32::MAX`, which no
+   page address can be, where upstream uses address 0: a page at address
+   0 is an ordinary page. Free slots sort last instead of first, which
+   does not change the traffic.
+7. **Eviction is upstream's**: a random slot, from the same generator,
+   and every evicted writeable page is committed, changed or not.
+   Measured on 4 000 accesses with 4 slots: 42 % of the commits were of
+   unchanged pages. A dirty bit would save them, but the traffic would no
+   longer be upstream's, and the bit is one more piece of state whose
+   loss silently rolls a page back. Kept as it is.
+8. **Where the paged memory does not do what upstream's does**, each
+   with the same requests on the wire for a guest and a host that are
+   upstream's:
+   - the manifest must say version 1; upstream does not read the field;
+   - the reply to a receive is kept in a buffer of its own until its
+     bytes are in guest memory; upstream keeps it in the transport
+     buffer, which the requests and commits of the destination pages
+     use too;
+   - a reply to a receive that is longer than what the guest asked for
+     is refused;
+   - a 16-bit instruction in the last two bytes of the code is fetched;
+     upstream always reads the two bytes that follow;
+   - an index that the authorization refuses is an error; a commit that
+     the host did not acknowledge stops the pager.
+9. **Crate layout: a workspace.** The published crate is the device
    side, `no_std`, with `glitchshield` as its only dependency. The
    reference platform, the packager and the page server are in `host/`,
    with `std` and `purecrypto`. The unit tests of the core have their own
@@ -457,13 +507,8 @@ Open questions, each to be settled in the milestone named.
    ECDSA: the reference platform can verify real signatures. Keep the
    HMAC stand-in for interoperability with upstream's simulator, add
    ECDSA, or both behind a choice?
-2. **Free cache slot (milestone 5).** Upstream marks a free slot with page
-   address 0, so a page at address 0 is taken for a free slot. Keep, or
-   use an explicit marker?
-3. **Eviction (milestone 5).** Upstream evicts a random slot (fixed-seed
-   LFSR) and commits every writeable page it evicts, dirty or not. Dirty
-   tracking saves host round-trips and counter increments; it is also one
-   more bit of state to protect. Measure before changing.
+2. *(Settled: decision 6 above.)*
+3. *(Settled: decision 7 above.)*
 4. **Publishing the host crate.** `host/` is not published. Whoever writes
    a real host needs a packager and a page server: publish it later,
    under which name?

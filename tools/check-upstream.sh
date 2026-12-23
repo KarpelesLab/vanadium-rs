@@ -41,11 +41,12 @@ trap 'rm -rf "$build"' EXIT
 echo "== regenerating what upstream's code computes"
 tools/wire-vectors/generate.sh "$upstream"
 tools/merkle-vectors/generate.sh "$upstream" "$build/merkle"
+tools/pager-vectors/generate.sh "$upstream" "$build/pager"
 host/tools/upstream/generate.sh "$upstream" "$build/host"
 tools/cpu-oracle/build.sh "$upstream" "$build/cpu"
 "$build/cpu/cpu-oracle" vectors > testdata/cpu/vectors.txt
 
-generated="src/wire/vectors.rs src/merkle/vectors.rs host/testdata testdata/cpu/vectors.txt"
+generated="src/wire/vectors.rs src/merkle/vectors.rs src/pager/vectors.rs host/testdata testdata/cpu/vectors.txt"
 # shellcheck disable=SC2086 # a list of paths
 if ! git diff --stat --exit-code -- $generated; then
     echo "the files above are not what upstream's code gives" >&2

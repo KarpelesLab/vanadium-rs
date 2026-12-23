@@ -60,6 +60,24 @@ What was derived from which upstream file, and what was changed:
 - src/merkle/vectors.rs (tests only): output of upstream's merkle.c and
   hsm_sim.c, run by tools/merkle-vectors/, which includes and links
   upstream sources from a checkout at build time and copies none.
+- src/pager.rs, from vm/src/stream.c and vm/src/memory.c: start, page
+  request and commit, growth, memory access, instruction fetch and guest
+  I/O, rewritten as one owned value generic over the platform and the
+  cache sizes. Flow signatures replace function tracking and the armed
+  token. A pager that stops on a commit that was not acknowledged, and a
+  separate reply buffer for receive, are added.
+- src/pager/keys.rs, from vm/src/keys.c: same derivation and same order
+  of the random draws; a presence check and the wipe on drop are added.
+- src/pager/cache.rs, from vm/src/memory.c: binary search, reordering,
+  eviction and its generator; a free slot has a marker of its own;
+  reordering is done by exchanges of neighbours.
+- src/pager/sections.rs, from vm/src/memory.c and vm/src/stream.c:
+  section classification, writeable check and manifest checks; the check
+  of the version is added.
+- src/pager/vectors.rs (tests only): output of upstream's stream.c,
+  memory.c, merkle.c, keys.c and platforms/std/hsm_sim.c, run by
+  tools/pager-vectors/, which includes and links upstream sources from a
+  checkout at build time and copies none.
 - src/testutil.rs (tests only): the two fixed test keys of
   vm/platforms/std/platform_keystore.c.
 
