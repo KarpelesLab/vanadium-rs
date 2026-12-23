@@ -2,7 +2,7 @@
 // Rust port of ph-vanadium by ZKNox (see NOTICE).
 // SPDX-License-Identifier: Apache-2.0
 
-//! The anti-replay tree: the trusted state the device keeps, and the
+//! The anti-replay tree: the trusted state the device keeps, and the three
 //! operations on it.
 //!
 //! Each writeable page has a counter, incremented every time the device
@@ -15,7 +15,9 @@
 //!   serves is at its current version. A genuine page at an older version
 //!   has a valid MAC, and only the tree refuses it;
 //! * [`insert`](MerkleTree::insert): the first commit of a page appends a
-//!   leaf.
+//!   leaf;
+//! * [`update`](MerkleTree::update): a later commit replaces the leaf of
+//!   the page.
 //!
 //! The tree is the one of RFC 6962: a leaf is `SHA256(0x00 ‖ entry)`, a
 //! node is `SHA256(0x01 ‖ left ‖ right)`, and a tree of more than one leaf
@@ -63,6 +65,7 @@
 //! |---|---|
 //! | [`verify_proof`](MerkleTree::verify_proof) | [`STEP_VERIFY`] |
 //! | [`insert`](MerkleTree::insert) | [`STEP_INSERT`] |
+//! | [`update`](MerkleTree::update) | [`STEP_VERIFY`], then [`STEP_UPDATE`]: it verifies the old entry first |
 //!
 //! After a refusal the signature is one that nothing expects, and an
 //! operation that did not run leaves its step missing. The caller either
@@ -154,7 +157,7 @@
 //! assert_eq!(slot, None);
 //! ```
 
-use glitchshield::consts::{ENUM_0, ENUM_2};
+use glitchshield::consts::{ENUM_0, ENUM_1, ENUM_2};
 use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
 
 use crate::platform::{Platform, SHA256_SIZE};
@@ -163,6 +166,10 @@ use crate::proof::{Entry, Proof, Side};
 /// Identifier under which [`MerkleTree::insert`] records its answer in the
 /// flow signature. Upstream's `VH_ID_MERKLE_INSERT`.
 pub const STEP_INSERT: u32 = ENUM_0;
+
+/// Identifier under which [`MerkleTree::update`] records its answer in the
+/// flow signature. Upstream's `VH_ID_MERKLE_UPDATE`.
+pub const STEP_UPDATE: u32 = ENUM_1;
 
 /// Identifier under which [`MerkleTree::verify_proof`] records its answer
 /// in the flow signature. Upstream's `VH_ID_MERKLE_VERIFY`.
@@ -181,9 +188,9 @@ type Digest = [u8; SHA256_SIZE];
 /// last entry. 88 bytes.
 ///
 /// The state starts from the signed manifest ([`new`](Self::new)) and then
-/// only changes through [`insert`](Self::insert), on a proof that the
-/// host's tree is the one this state describes. See the
-/// [module documentation](self).
+/// only changes through [`insert`](Self::insert) and
+/// [`update`](Self::update), each on a proof that the host's tree is the
+/// one this state describes. See the [module documentation](self).
 #[derive(Debug)]
 pub struct MerkleTree {
     /// Root of the tree.
@@ -290,6 +297,58 @@ impl MerkleTree {
     ) -> GsBool {
         let ok = self.append(platform, entry, proof);
         flow.grant(STEP_INSERT, ok);
+        ok
+    }
+
+    /// Replaces the entry `old` by `new`. `proof` proves `old`.
+    ///
+    /// This is a later commit of a page: `old` and `new` are its address
+    /// with its previous and its new counter. The host answers with the
+    /// proof of the entry it held before the commit.
+    ///
+    /// # What `TRUE` has established
+    ///
+    /// `proof` proves `old` against the root, as in
+    /// [`verify_proof`](Self::verify_proof): `old` was a leaf. The root is
+    /// now what the same nodes give with the leaf hash of `new`, which is
+    /// the root of the tree where that leaf is `new` and no other leaf
+    /// has changed: `old` no longer verifies, unless it is in the tree
+    /// twice. If `old` was the last entry, the last entry is now `new`.
+    /// The size is the same.
+    ///
+    /// With `FALSE`, the state is unchanged.
+    ///
+    /// # Flow
+    ///
+    /// The answer of the verification of `old` is recorded in `flow` under
+    /// [`STEP_VERIFY`], then the answer of the update under
+    /// [`STEP_UPDATE`].
+    pub fn update<P: Platform>(
+        &mut self,
+        platform: &mut P,
+        old: Entry,
+        new: Entry,
+        proof: Proof<'_>,
+        flow: &mut FlowSig,
+    ) -> GsBool {
+        // 1. The proof must be a proof of the old entry: the host's tree
+        //    did hold this address at this counter.
+        let ok = self.verify_proof(platform, old, proof, flow);
+
+        gs_if!((ok) {
+            // 2. Replace the leaf and recompute the root.
+            let leaf = hash_entry(platform, new);
+            let root = proof_hash(platform, leaf, proof);
+            self.set_root(&root);
+
+            // The last entry follows if it is the one that was replaced.
+            let was_last = self.last_addr.eq(old.addr) & self.last_counter.eq(old.counter);
+            gs_if!((was_last) {
+                self.set_last_entry(new);
+            });
+        });
+
+        flow.grant(STEP_UPDATE, ok);
         ok
     }
 
