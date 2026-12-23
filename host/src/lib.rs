@@ -13,6 +13,7 @@
 //! | [`package`] | the HSM: builds and signs an application package | `hsm_sim_create` |
 //! | [`server`] | the host: serves and stores the pages, and can be made dishonest | the page server of `hsm_sim.c` |
 //! | [`tree`] | the anti-replay tree that the host keeps | the tree of `hsm_sim.c` |
+//! | [`pipe`] | a device in a process of its own, served over two pipes | none: the framing of `host/tools/upstream/vm.c` |
 //!
 //! # Not for production
 //!
@@ -73,6 +74,7 @@
 
 pub mod elf;
 pub mod package;
+pub mod pipe;
 pub mod platform;
 pub mod server;
 pub mod test_keys;
