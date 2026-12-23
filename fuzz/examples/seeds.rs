@@ -503,6 +503,28 @@ fn merkle_seeds() -> Vec<(&'static str, Vec<u8>)> {
         (UPDATE, 0, 10, 9, 8),
     ];
     let growing: Vec<_> = (0..20).map(|turn| (INSERT, turn, 1, 0, 0)).collect();
+    let large = [
+        (VERIFY, 0, 0, 0, 0),
+        (UPDATE, 0, 3, 0, 0),
+        (INSERT, 0, 1, 0, 0),
+        (UPDATE, 0, 4, 0, 0),
+        (INSERT, 0, 1, 0, 0),
+        (INSERT, 0, 1, 0, 0),
+        (INSERT, 0, 1, 0, 0),
+        (UPDATE, 0, 5, 0, 0),
+        // The proof of before the insertions.
+        (VERIFY, 0, 0, 5, 0),
+    ];
+    let large_spoiled: Vec<_> = (1..=6)
+        .flat_map(|spoil| {
+            [
+                (VERIFY, 0, 0, spoil, 3),
+                (UPDATE, 0, 9, spoil, 3),
+                (INSERT, 0, 1, spoil, 3),
+                (INSERT, 0, 1, 0, 0),
+            ]
+        })
+        .collect();
     vec![
         ("honest", session([5, 1, 0, 0], &honest)),
         ("from_nothing", session([0, 1, 0, 0], &growing)),
@@ -513,6 +535,11 @@ fn merkle_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("size_of_nothing", session([6, 3, 5, 2], &honest)),
         ("size_one_more", session([6, 3, 6, 5], &honest)),
         ("size_one_less", session([7, 3, 7, 6], &honest)),
+        // Trees too large to hold: the last sizes, where the third
+        // insertion is refused, and a size where subtrees close.
+        ("large_last_sizes", session([0, 1, 10, 0], &large)),
+        ("large_closing", session([0xfd, 0xff, 14, 0xff], &large)),
+        ("large_spoiled", session([0, 2, 11, 0], &large_spoiled)),
     ]
 }
 

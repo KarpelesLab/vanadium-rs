@@ -46,9 +46,24 @@
 //! and only what holds without it is checked: no panic, an answer that is
 //! a decision, the steps, a size that is one more after an insertion that
 //! is accepted, a device that a refusal leaves as it was.
+//!
+//! # A tree too large to hold
+//!
+//! The trees above have a few dozen entries, and their proofs a few
+//! nodes. The other mode of the input starts from a tree of up to
+//! `u32::MAX` entries that are all the same, which needs no memory: a
+//! complete subtree of equal leaves has a hash that depends on its height
+//! alone. The target keeps that tree as an append-only tree is kept, by
+//! the hash of each of its complete subtrees, with the nodes between the
+//! last entry and the root of the last of them: see [`Large`]. It knows
+//! the root and the proof of the last entry, and follows an insertion and
+//! an update of the last entry. The device is checked against it as
+//! against the full tree, with proofs of up to 31 nodes, at the sizes
+//! where a subtree closes and at the last size: `insert` must refuse at
+//! `u32::MAX` and accept, with the proof of the last entry, one below.
 
-use glitchshield::FlowSig;
 use glitchshield::consts::ENUM_16;
+use glitchshield::{FlowSig, GsBool};
 use vanadium_rs::merkle::{MerkleTree, STEP_INSERT, STEP_UPDATE, STEP_VERIFY};
 use vanadium_rs::proof::{Entry, PROOF_NODE_SIZE, Proof};
 use vanadium_rs_host::platform::{Disconnected, SoftwarePlatform, sha256};
@@ -173,8 +188,49 @@ fn shown(size: u32, last: Entry) -> String {
     format!("{:?}", MerkleTree::new(&[0; 32], size, last))
 }
 
+/// The platform of the device: its hash function, and no host.
+type Platform = SoftwarePlatform<Disconnected>;
+
+/// Runs one operation of the device with the flow of a caller, and checks
+/// its answer and its steps. Returns whether it accepted.
+fn call(
+    device: &mut MerkleTree,
+    platform: &mut Platform,
+    steps: &[u32],
+    expected: Option<bool>,
+    operation: impl FnOnce(&mut MerkleTree, &mut Platform, &mut FlowSig) -> GsBool,
+) -> bool {
+    let mut flow = FlowSig::new();
+    flow.step(STEP_CALLER);
+    let answer = operation(device, platform, &mut flow);
+    let accepted = decided(answer);
+    if let Some(expected) = expected {
+        assert_eq!(accepted, expected, "the answer of the device");
+    }
+
+    // The steps, each with the answer.
+    let mut granted = vec![(STEP_CALLER, true)];
+    granted.extend(steps.iter().map(|step| (*step, accepted)));
+    assert!(same_flow(&flow, &flow_after(&granted)), "the flow");
+    let path = [&[STEP_CALLER], steps].concat();
+    let granted = FlowSig::expect(&path);
+    if accepted {
+        // The caller's check: it calls the glitch handler unless every
+        // step is there.
+        flow.verify(granted);
+    } else {
+        let mut all = FlowSig::new();
+        path.iter().for_each(|step| all.step(*step));
+        assert!(
+            !same_flow(&flow, &all),
+            "a refusal with the flow of an acceptance"
+        );
+    }
+    accepted
+}
+
 struct Session {
-    platform: SoftwarePlatform<Disconnected>,
+    platform: Platform,
     device: MerkleTree,
     full: Tree,
     /// The root of the device is the root of `full`.
@@ -328,45 +384,20 @@ impl Session {
         }
     }
 
-    /// Runs one operation of the device with the flow of a caller, and
-    /// checks its answer and its steps. Returns whether it accepted.
+    /// Runs one operation of the device: see [`call`].
     fn call(
         &mut self,
         steps: &[u32],
         expected: Option<bool>,
-        operation: impl FnOnce(
-            &mut MerkleTree,
-            &mut SoftwarePlatform<Disconnected>,
-            &mut FlowSig,
-        ) -> glitchshield::GsBool,
+        operation: impl FnOnce(&mut MerkleTree, &mut Platform, &mut FlowSig) -> GsBool,
     ) -> bool {
-        let mut flow = FlowSig::new();
-        flow.step(STEP_CALLER);
-        let answer = operation(&mut self.device, &mut self.platform, &mut flow);
-        let accepted = decided(answer);
-        if let Some(expected) = expected {
-            assert_eq!(accepted, expected, "the answer of the device");
-        }
-
-        // The steps, each with the answer.
-        let mut granted = vec![(STEP_CALLER, true)];
-        granted.extend(steps.iter().map(|step| (*step, accepted)));
-        assert!(same_flow(&flow, &flow_after(&granted)), "the flow");
-        let path = [&[STEP_CALLER], steps].concat();
-        let granted = FlowSig::expect(&path);
-        if accepted {
-            // The caller's check: it calls the glitch handler unless
-            // every step is there.
-            flow.verify(granted);
-        } else {
-            let mut all = FlowSig::new();
-            path.iter().for_each(|step| all.step(*step));
-            assert!(
-                !same_flow(&flow, &all),
-                "a refusal with the flow of an acceptance"
-            );
-        }
-        accepted
+        call(
+            &mut self.device,
+            &mut self.platform,
+            steps,
+            expected,
+            operation,
+        )
     }
 
     /// The device is at the size and the last entry that it must hold,
@@ -500,6 +531,231 @@ impl Session {
     }
 }
 
+/// The hash of a node over two subtrees.
+fn node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+    sha256(&[&[0x01], left, right])
+}
+
+/// A tree of any size, kept as an append-only tree is: see the
+/// [module documentation](self).
+struct Large {
+    /// The complete subtrees that the tree is a row of, the largest
+    /// first: the height and the hash of each. One for each bit of the
+    /// size.
+    subtrees: Vec<(u32, [u8; 32])>,
+    /// The siblings between the last entry and the root of the last
+    /// subtree, from the bottom. All are on the left: the last entry is
+    /// the rightmost.
+    climb: Vec<[u8; 32]>,
+    size: u32,
+    last: Entry,
+}
+
+impl Large {
+    /// The tree of `size` entries that are all `entry`. `size` is not 0.
+    fn uniform(size: u32, entry: Entry) -> Self {
+        // The complete subtree of each height.
+        let mut complete = vec![fold(entry, &[])];
+        for height in 0..31 {
+            complete.push(node(&complete[height], &complete[height]));
+        }
+        let heights = (0..32).rev().filter(|height| size >> height & 1 == 1);
+        let subtrees: Vec<_> = heights
+            .map(|height| (height, complete[height as usize]))
+            .collect();
+        let lowest = size.trailing_zeros() as usize;
+        Self {
+            subtrees,
+            climb: complete[..lowest].to_vec(),
+            size,
+            last: entry,
+        }
+    }
+
+    /// The root: each subtree is the left sibling of what the smaller
+    /// ones make.
+    fn root(&self) -> [u8; 32] {
+        let mut subtrees = self.subtrees.iter().rev();
+        let (_, mut root) = *subtrees.next().expect("a tree that is not empty");
+        for (_, subtree) in subtrees {
+            root = node(subtree, &root);
+        }
+        root
+    }
+
+    /// The proof of the last entry, as a count and nodes: the climb in
+    /// the last subtree, then every other subtree, the smallest first.
+    fn proof(&self) -> Vec<u8> {
+        let others = self.subtrees.iter().rev().skip(1).map(|(_, hash)| hash);
+        let siblings: Vec<_> = self.climb.iter().chain(others).collect();
+        let mut proof = vec![siblings.len() as u8];
+        for sibling in siblings {
+            proof.push(b'L');
+            proof.extend_from_slice(sibling);
+        }
+        proof
+    }
+
+    /// Appends `entry`: a subtree of one leaf, joined to the one before
+    /// it as long as both have the same height.
+    fn append(&mut self, entry: Entry) {
+        self.subtrees.push((0, fold(entry, &[])));
+        self.climb.clear();
+        while let [.., (before, left), (height, right)] = self.subtrees[..]
+            && before == height
+        {
+            self.subtrees.truncate(self.subtrees.len() - 2);
+            self.subtrees.push((height + 1, node(&left, &right)));
+            self.climb.push(left);
+        }
+        self.size += 1;
+        self.last = entry;
+    }
+
+    /// Replaces the last entry by `entry`.
+    fn replace_last(&mut self, entry: Entry) {
+        let mut hash = fold(entry, &[]);
+        for sibling in &self.climb {
+            hash = node(sibling, &hash);
+        }
+        self.subtrees.last_mut().expect("a subtree").1 = hash;
+        self.last = entry;
+    }
+}
+
+/// The sizes that a large tree starts at, as the third byte of the input
+/// names them from 8 on, modulo 8: the last sizes, where a subtree of
+/// height 31 closes, the number of pages of an address space, and any
+/// size made of the three other bytes of the header.
+fn large_size(mode: u8, [b0, b1, b2]: [u8; 3]) -> u32 {
+    let size = match mode % 8 {
+        0 => u32::MAX,
+        1 => u32::MAX - 1,
+        2 => u32::MAX - 2,
+        3 => 1 << 31,
+        4 => (1 << 31) - 1,
+        5 => 1 << 24,
+        6 => u32::from_le_bytes([b0, b1, b2, 0xff]),
+        _ => u32::from_le_bytes([b0, b1, b2, 0]),
+    };
+    size.max(1)
+}
+
+/// The session of a tree too large to hold. The operations are those of
+/// the other session, on the last entry, the only one that the target
+/// has a proof of.
+///
+/// [`Operation::spoil`] is 0 for the proof of the last entry, or one more
+/// than, modulo 6: one bit of a node flipped, one node less, the side of
+/// one node changed, the entry at another counter, the proof of an
+/// earlier moment, the proof and one more node.
+fn large(size: u32, seed: u8, input: &mut Input<'_>) {
+    let mut platform = SoftwarePlatform::with_test_keys(Disconnected);
+    let entry = Entry::new(0x2000_0000, u32::from(seed) % 5);
+    let mut tree = Large::uniform(size, entry);
+    assert_eq!(tree.subtrees.len(), size.count_ones() as usize);
+    let mut device = MerkleTree::new(&tree.root(), size, entry);
+    let mut recorded: Vec<Vec<u8>> = Vec::new();
+
+    for turn in 0..MAX_OPERATIONS {
+        let Some(operation) = Operation::read(input) else {
+            break;
+        };
+        let Operation { a, b, c, .. } = operation;
+        let root = tree.root();
+        let mut entry = tree.last;
+        let mut proof = tree.proof();
+        assert_eq!(fold(entry, &proof[1..]), root, "the proof of the target");
+        if recorded.len() < MAX_RECORDED {
+            recorded.push(proof.clone());
+        }
+        if operation.spoil != 0 {
+            let (a, b) = (usize::from(a), usize::from(b));
+            match (operation.spoil - 1) % 6 {
+                0 => tamper::flip(&mut proof[1..], a << 8 | b),
+                1 => tamper::edit_nodes(&mut proof, 0, |nodes| {
+                    if !nodes.is_empty() {
+                        nodes.remove(a % nodes.len());
+                    }
+                }),
+                2 => tamper::set_side(&mut proof, 0, a, c),
+                3 => entry.counter ^= 1 << (a % 32),
+                4 => proof = recorded[a % recorded.len()].clone(),
+                _ => tamper::edit_nodes(&mut proof, 0, |nodes| {
+                    nodes.insert(a % (nodes.len() + 1), [b as u8; PROOF_NODE_SIZE]);
+                }),
+            }
+        }
+        // More than 32 nodes: not a proof, and nothing to give.
+        let Ok(parsed) = Proof::parse(&proof) else {
+            continue;
+        };
+        // Decided here, from the documentation.
+        let proves = fold(entry, &proof[1..]) == root;
+        let counter = u32::from(operation.counter) * 0x0001_0001;
+        match operation.op % 3 {
+            op::VERIFY => {
+                let steps = [STEP_VERIFY];
+                call(
+                    &mut device,
+                    &mut platform,
+                    &steps,
+                    Some(proves),
+                    |d, p, f| d.verify_proof(p, entry, parsed, f),
+                );
+            }
+            op::INSERT => {
+                // The proof must be that of the last entry, whatever the
+                // entry that is appended.
+                let proves = fold(tree.last, &proof[1..]) == root;
+                let expected = proves && tree.size != u32::MAX;
+                let new = Entry::new(0x4000_0000 | (turn as u32) << 8, counter);
+                let steps = [STEP_INSERT];
+                let accepted = call(
+                    &mut device,
+                    &mut platform,
+                    &steps,
+                    Some(expected),
+                    |d, p, f| d.insert(p, new, parsed, f),
+                );
+                if accepted {
+                    tree.append(new);
+                }
+            }
+            _ => {
+                let new = Entry::new(entry.addr, counter);
+                let steps = [STEP_VERIFY, STEP_UPDATE];
+                let accepted = call(
+                    &mut device,
+                    &mut platform,
+                    &steps,
+                    Some(proves),
+                    |d, p, f| d.update(p, entry, new, parsed, f),
+                );
+                if accepted {
+                    assert_eq!(entry, tree.last, "a proof of another entry");
+                    tree.replace_last(new);
+                }
+            }
+        }
+
+        // The device is at the size, the last entry and the root of the
+        // target: it accepts the proof of the last entry.
+        assert_eq!(
+            format!("{device:?}"),
+            shown(tree.size, tree.last),
+            "the state"
+        );
+        let proof = tree.proof();
+        let parsed = Proof::parse(&proof).expect("a proof of at most 32 nodes");
+        let last = tree.last;
+        let steps = [STEP_VERIFY];
+        call(&mut device, &mut platform, &steps, Some(true), |d, p, f| {
+            d.verify_proof(p, last, parsed, f)
+        });
+    }
+}
+
 /// Runs the session that `data` describes: four bytes that make the tree,
 /// then the operations.
 ///
@@ -507,13 +763,16 @@ impl Session {
 /// |---|---|
 /// | 0 | number of entries of the tree at the start, modulo 40 |
 /// | 1 | seed of their counters |
-/// | 2 | the size that the device is given: 0 to 3, that of the tree; 4, `u32::MAX`; 5, 0; 6, one more; 7, one less; modulo 8 |
-/// | 3 | the last entry that the device is given, if byte 2 is 4 or more: an index, modulo the size |
+/// | 2 | modulo 16. The size that the device is given: 0 to 3, that of the tree; 4, `u32::MAX`; 5, 0; 6, one more; 7, one less. From 8 on, a tree too large to hold, of the size that [`large_size`] gives |
+/// | 3 | the last entry that the device is given, if byte 2 is 4 to 7: an index, modulo the size |
 pub fn run(data: &[u8]) {
     let mut input = Input::new(data);
     let Some([count, seed, size, last]) = input.array::<4>() else {
         return;
     };
+    if size % 16 >= 8 {
+        return large(large_size(size, [count, seed, last]), seed, &mut input);
+    }
     let mut random = Random::new(u64::from(seed));
     let mut full = Tree::new();
     for index in 0..u32::from(count % 40) {
