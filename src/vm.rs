@@ -207,6 +207,8 @@ use crate::platform::Platform;
 
 // Open to the crate: the flat machine runs with the same loop.
 pub(crate) mod run;
+#[cfg(test)]
+mod tests;
 
 /// Identifier under which [`Vm::run`] records in the flow signature of
 /// its caller that the guest exited: the one of [`Halt::verdict`].
