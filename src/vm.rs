@@ -297,6 +297,11 @@ impl<P, const CODE: usize, const STACK: usize, const DATA: usize> Vm<P, CODE, ST
     /// A VM on `platform` that is not started: [`run`](Self::run)
     /// executes nothing, and its verdict reads
     /// [`Outcome::NotStarted`](crate::halt::Outcome::NotStarted).
+    ///
+    /// The sizes of the caches are those of the type that is asked for:
+    /// `let vm: Vm<_> = Vm::new(platform);` has 4 slots a cache, and
+    /// `Vm::<_, 2, 2, 8>::new(platform)` has 2 for the code, 2 for the
+    /// stack and 8 for the data.
     pub const fn new(platform: P) -> Self {
         Self {
             cpu: Cpu::new(),
@@ -346,6 +351,13 @@ impl<P, const CODE: usize, const STACK: usize, const DATA: usize> Vm<P, CODE, ST
     /// between two calls.
     pub fn platform_mut(&mut self) -> &mut P {
         &mut self.machine.platform
+    }
+
+    /// Ends the VM and gives its platform back. The keys are overwritten
+    /// with zeros, as when the VM is dropped.
+    pub fn into_platform(self) -> P {
+        // The rest of the VM is dropped here, the pager with its keys.
+        self.machine.platform
     }
 }
 
