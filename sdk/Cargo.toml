@@ -13,5 +13,11 @@ description = "Guest SDK of vanadium-rs: entry point, linker script, system call
 repository = "https://github.com/KarpelesLab/vanadium-rs"
 publish = false
 
+[features]
+# The panic handler sends the panic message to the host, through the debug
+# system call, before it stops the guest. This links the formatting code of
+# `core::fmt` into every guest that can panic.
+panic-message = []
+
 [lints.rust]
 missing_docs = "warn"

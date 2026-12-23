@@ -9,7 +9,9 @@
 //! SDK gives it an entry point, which calls the main function that
 //! [`entry!`] names and exits with what it returns, a linker script,
 //! `vanadium.ld`, and a panic handler, which stops the guest with the
-//! exit code [`PANIC_EXIT_CODE`].
+//! exit code [`PANIC_EXIT_CODE`]. With the feature `panic-message`, the
+//! handler first sends the message of the panic to the host, with
+//! [`debug`].
 //!
 //! The system calls of the machine are safe functions: [`debug`],
 //! [`exit`], [`send`], [`recv`], and the two demonstration calls,

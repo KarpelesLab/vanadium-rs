@@ -89,8 +89,17 @@ pub(crate) fn exit(code: u32) -> ! {
     }
 }
 
-/// Stops the guest with [`PANIC_EXIT_CODE`](crate::PANIC_EXIT_CODE).
+/// Stops the guest with [`PANIC_EXIT_CODE`](crate::PANIC_EXIT_CODE). With
+/// the feature `panic-message`, the message goes to the host first.
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
+    #[cfg(feature = "panic-message")]
+    {
+        use core::fmt::Write;
+        // The writer does not fail.
+        let _ = writeln!(crate::DebugWriter, "{info}");
+    }
+    #[cfg(not(feature = "panic-message"))]
+    let _ = info;
     exit(crate::PANIC_EXIT_CODE)
 }
