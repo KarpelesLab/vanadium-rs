@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use vanadium_rs::cpu::Trap;
 use vanadium_rs_sdk_runner::elf::{PF_R, PF_W, PF_X};
@@ -95,15 +95,20 @@ fn build(build: Build) -> PathBuf {
     target_dir.join(TARGET).join("release")
 }
 
-/// The directory of the ELF files of a build, which is made once.
+/// The directory of the ELF files of a build, which is made once, and
+/// one build at a time.
 fn built(which: Build) -> &'static Path {
+    static BUILDING: Mutex<()> = Mutex::new(());
     static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
     static PANIC_MESSAGE: OnceLock<PathBuf> = OnceLock::new();
     let cell = match which {
         Build::Default => &DEFAULT,
         Build::PanicMessage => &PANIC_MESSAGE,
     };
-    cell.get_or_init(|| build(which))
+    cell.get_or_init(|| {
+        let _one_at_a_time = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+        build(which)
+    })
 }
 
 /// The ELF file of a guest.

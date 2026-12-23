@@ -3,7 +3,7 @@
 # Rust port of ph-vanadium by ZKNox (see NOTICE).
 # SPDX-License-Identifier: Apache-2.0
 #
-# Runs the same guests on upstream's test VM and on the runner of this
+# Runs the same guests on upstream's machines and on the runner of this
 # directory, and compares what they give.
 #
 #   sdk/tools/compare-upstream.sh <ph-vanadium checkout> <work directory>
@@ -12,6 +12,9 @@
 #
 #   - upstream's test VM, vm/tests/vm.c, for this host, as its
 #     vm/tests/build.sh does;
+#   - upstream's streaming VM with its HSM and host simulator, as
+#     vm/tests/streaming/Makefile does, around stream-vm/harness.c, which
+#     packages an ELF file as it is;
 #   - the runner (../runner), and the example guests (../guests) for
 #     riscv32imc-unknown-none-elf, a second time with the feature
 #     panic-message;
@@ -19,11 +22,17 @@
 #     (mini-c-sdk/test/test.c), as their build.sh do, for RV32IMC;
 #   - c-guest/keccak.c, with upstream's C SDK.
 #
-# Then every case below runs on both machines. A case passes if the two
-# standard outputs are the same (what the guest printed and sent, and its
-# exit code) and, where a digest is given, if it is in them. The lines
-# that upstream's VM prints when it stops a guest are not the guest's,
-# and are left out. The status is 0 if every case passes.
+# Then every case below runs on upstream's test VM and on the runner. A
+# case passes if the two standard outputs are the same (what the guest
+# printed and sent, and its exit code) and, where a digest is given, if it
+# is in them. The lines that upstream's VM prints when it stops a guest
+# are not the guest's, and are left out.
+#
+# The Rust guests that do not need more than upstream's streaming VM gives
+# then run on it too, with the same comparison: this is what shows that
+# upstream's packaging takes the images as the linker script makes them.
+# The echo guest is not among them: that machine reverses inside one page
+# only. The status is 0 if every case passes.
 #
 # Needs: a C compiler for this host (CC, default cc), a RISC-V GCC with
 # newlib (RISCV_PREFIX, default riscv64-unknown-elf-), cargo with the
@@ -57,6 +66,21 @@ echo "== upstream's test VM"
     "$upstream/vm/src/ecall_demo.c" "$upstream/vm/thirdparty/sha3/sha3.c" \
     "$upstream/vm/thirdparty/sha3/memzero.c" \
     "$upstream/glitchshield/glitchshield.c" "$upstream/vm/tests/vm.c"
+
+echo "== upstream's streaming VM"
+vm=$upstream/vm
+"$cc" -std=gnu99 -O2 -w -DNATIVE -DHAS_DEBUG -o "$work/stream-vm" \
+    -I "$vm/src" -I "$upstream/mini-c-sdk" -I "$vm/thirdparty/sha3" \
+    -I "$upstream/glitchshield" -I "$vm/platforms/std" \
+    "$here/stream-vm/harness.c" \
+    "$vm/src/cpu.c" "$vm/src/ecall_dispatcher.c" "$vm/src/ecall_keccak256.c" \
+    "$vm/src/ecall_debug.c" "$vm/src/ecall_demo.c" "$vm/src/merkle.c" \
+    "$vm/src/memory.c" "$vm/src/stream.c" "$vm/src/keys.c" \
+    "$vm/thirdparty/sha3/sha3.c" "$vm/thirdparty/sha3/memzero.c" \
+    "$vm/platforms/std/platform_crypto.c" "$vm/platforms/std/platform_keystore.c" \
+    "$vm/platforms/std/platform_io.c" "$vm/platforms/std/platform_selftest.c" \
+    "$vm/platforms/std/platform_malloc.c" "$vm/platforms/std/hsm_sim.c" \
+    "$upstream/glitchshield/glitchshield.c"
 
 echo "== the runner and the Rust guests"
 cargo build --release --manifest-path "$sdk/Cargo.toml" \
@@ -153,7 +177,28 @@ run_case() {
         "$(wc -c <"$us" | tr -d ' ')" "${end:-stopped: $(sed 's/^[^:]*: //' "$us.err")}"
 }
 
-echo "== the same guests on both machines"
+# stream_case <name> <digest or -> <program> [<data file>...]
+stream_case() {
+    name=$1
+    digest=$2
+    shift 2
+    cases=$((cases + 1))
+    up=$work/out/$name.stream
+    us=$work/out/$name.stream-runner
+    $limit "$work/stream-vm" "$@" >"$up" 2>"$up.err" || :
+    $limit "$runner" "$@" >"$us" 2>"$us.err" || :
+    verdict=ok
+    cmp -s "$up" "$us" || verdict=DIFFERENT
+    if [ "$digest" != - ] && ! grep -a -q -x "$digest" "$up"; then
+        verdict='WRONG DIGEST'
+    fi
+    [ "$verdict" = ok ] || failures=$((failures + 1))
+    end=$(grep -a '^Exit ' "$up" | tail -n 1)
+    printf '%-13s %-28s %-9s %s\n' "$verdict" "$name" "${end:-stopped}" \
+        "$(sed -n 's/^stream-vm: verdict [-0-9]*, //p' "$up.err")"
+}
+
+echo "== the same guests on upstream's test VM and on the runner"
 mkdir -p "$work/out"
 empty=c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
 cc_=eead6dbfc7340a56caedc044696a168870549a6a7f6f56961e84a54bd9970b8a
@@ -199,6 +244,22 @@ for message in 255 1300; do
     [ "$verdict" = ok ] || failures=$((failures + 1))
     printf '%-13s %s\n' "$verdict" "keccak-$message and c-keccak-$message"
 done
+
+echo "== the same guests on upstream's streaming VM and on the runner"
+stream_case stream-hello - "$rust/hello"
+stream_case stream-keccak-empty "$empty" "$rust/keccak" "$m/empty"
+stream_case stream-keccak-cc "$cc_" "$rust/keccak" "$m/cc"
+stream_case stream-keccak-abc "$abc" "$rust/keccak" "$m/abc"
+stream_case stream-keccak-block "$block" "$rust/keccak" "$m/block"
+stream_case stream-keccak-255 - "$rust/keccak" "$m/255"
+stream_case stream-keccak-1300 - "$rust/keccak" "$m/1300"
+stream_case stream-alloc - "$rust/alloc"
+stream_case stream-debug - "$rust/debug"
+stream_case stream-fault_panic - "$rust/fault_panic"
+stream_case stream-fault_panic-message - "$rust_message/fault_panic"
+stream_case stream-fault_illegal - "$rust/fault_illegal"
+stream_case stream-fault_store - "$rust/fault_store"
+stream_case stream-fault_load - "$rust/fault_load"
 
 echo "$cases cases, $failures failed; outputs in $work/out"
 [ "$failures" -eq 0 ]
