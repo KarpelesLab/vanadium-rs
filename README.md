@@ -16,11 +16,19 @@ interpreter. See [Acknowledgements](#acknowledgements).
 
 ## Status
 
-**Nothing is implemented yet.** Version 0.0.0 is the project scaffold: the
-crate builds, and CI and the release pipeline are in place. No part of the
-virtual machine has been ported.
+**Work in progress: the crate cannot run an application yet.** The parts
+below are ported and tested against upstream's C code; the machine that
+puts them together is not.
 
-The plan, milestone by milestone, is in
+| Module | What it is | Checked against upstream |
+|---|---|---|
+| `cpu` | The RV32IMC interpreter: decode and execute, memory and system calls behind a trait | The official `riscv-tests` suites; the registers and bus accesses of upstream's interpreter on 34 441 instructions |
+| `wire` | The signed manifest and every message of the host protocol, both directions | The bytes of upstream's structures |
+| `merkle`, `proof` | The device's side of the anti-replay tree: root, size and last entry, updated on proofs | The answers and roots of upstream's tree for the same operations |
+| `platform` | The trait an integrator implements: SHA-256, HMAC, AES, random, device seed, signature check, transport | |
+
+There is no API stability before 0.1. The plan, milestone by milestone,
+with what was verified at each, is in
 [ROADMAP.md](https://github.com/KarpelesLab/vanadium-rs/blob/master/ROADMAP.md).
 
 ## What is planned
