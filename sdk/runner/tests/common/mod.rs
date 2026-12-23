@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the tests of the guests share: the build of the example guests,
-//! and their ELF files.
+//! their ELF files and their packages.
 //!
 //! The first test that needs a guest builds them all, with cargo, into the
 //! directory that cargo gives integration tests inside the build
@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use vanadium_rs_host::elf::Options;
+use vanadium_rs_host::package::Package;
 use vanadium_rs_sdk_runner::Image;
 
 /// The target of a guest.
@@ -125,6 +127,15 @@ pub fn image_of(which: Build, guest: &str) -> Image<'static> {
 /// The image of a guest of the default build.
 pub fn image(guest: &str) -> Image<'static> {
     image_of(Build::Default, guest)
+}
+
+/// The package of an image, with the options that `vanadium-host` has
+/// when it is given none.
+pub fn package_of(image: &Image<'_>) -> Package {
+    let spec = image
+        .app_spec(&Options::default())
+        .expect("the image is an application");
+    Package::build(&spec).expect("the application is packaged")
 }
 
 /// A message of `len` bytes that does not repeat with a page or a block.
