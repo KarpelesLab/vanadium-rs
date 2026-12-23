@@ -63,6 +63,47 @@ What was derived from which upstream file, and what was changed:
 - src/testutil.rs (tests only): the two fixed test keys of
   vm/platforms/std/platform_keystore.c.
 
+In host/ (the crate vanadium-rs-host, which is not published):
+
+- host/src/platform.rs, from vm/platforms/std/platform_std.h and
+  platform_io.c, with the known answers of platform_selftest.c in its
+  tests. The global handler became a transport that the platform owns.
+  The primitives are those of the purecrypto crate: nothing of
+  platform_crypto.c is ported. Random bytes come from the system, or
+  from a seeded generator for tests.
+- host/src/test_keys.rs, from vm/platforms/std/platform_keystore.c: the
+  fixed seed and the HMAC key that stands in for the manifest signature.
+  Their names say that they are test keys. The verification compares in
+  the hardened domain and returns a hardened boolean.
+- host/src/tree.rs, from src/merkle/reference.rs of this port (itself
+  from mth, proof_path, tree_insert and tree_update of
+  vm/platforms/std/hsm_sim.c). The hash is SHA-256, an index by address
+  is kept, and insert and update return errors.
+- host/src/package.rs, from struct hsm_app_spec of
+  vm/platforms/std/hsm_sim.h and from hsm_sim_create, compute_app_hash,
+  derive_static_hmac_key and compute_page_mac of hsm_sim.c. A refused
+  specification is an error that names the check, in upstream's order;
+  a section whose length does not fit 32 bits is refused too.
+- host/src/server.rs, from the page server of vm/platforms/std/hsm_sim.c
+  (hsm_host_handler, hsm_host_handler_honest, handle_request_page,
+  handle_commit_page, find_page, add_page, hsm_app_feed,
+  hsm_app_received, hsm_app_exited, hsm_app_stats, hsm_app_set_tamper).
+  The current application is a value instead of a global. Requests go
+  through the parser of the device crate, which refuses a manifest or
+  fatal request with bytes after the command and a send of more than
+  512 bytes, where upstream answers. The tamper hook is a closure that
+  returns the length of the reply or a transport error.
+- host/tests/common/mod.rs (tests only): tamper_flip and tamper_replay
+  of vm/tests/streaming/test_tamper.c, as closures.
+- host/tools/upstream/: vectors.c and vm.c include and link upstream
+  sources from a checkout at build time and copy none. vectors.c
+  includes hsm_sim.c and alloc_app.h, and provisions the allocation
+  application as vm/tests/streaming/test_stream.c does; vm.c stands in
+  for platform_io.c. build.sh also compiles upstream's test_tamper.c
+  unchanged.
+- host/testdata/*.txt (tests only): output of upstream's hsm_sim.c and
+  VM, run by host/tools/upstream/.
+
 The GlitchShield library that ph-vanadium contains is ported separately,
 as the glitchshield crate, which this port will use:
 

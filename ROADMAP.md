@@ -306,28 +306,40 @@ Port of `vm/platforms/std/` and `vm/tests/streaming/`, in `host/`: a
 second crate of the workspace, `vanadium-rs-host`, which is not
 published.
 
-- [ ] Reference `Platform` for hosted targets. Upstream ships its own
-      portable SHA-256, HMAC and AES, documented as not constant-time;
-      the port takes them from
+- [x] Reference `Platform` for hosted targets: `SoftwarePlatform`.
+      Upstream ships its own portable SHA-256, HMAC and AES, documented
+      as not constant-time; the port takes them from
       [`purecrypto`](https://crates.io/crates/purecrypto), which is.
-- [ ] HSM role: build an application package from code and data (page
-      MACs, initial tree, manifest) and sign it.
-- [ ] Host role: serve the manifest and pages, store commits, maintain the
-      tree, answer proofs, collect what the guest sends, feed what it
-      receives. With a tamper hook that can rewrite any response.
-- [ ] A test keystore, clearly marked as such.
+- [x] HSM role: `Package::build` makes an application package from code
+      and data (page MACs, initial tree, manifest) and signs it.
+- [x] Host role: `PageServer` serves the manifest and pages, stores
+      commits, maintains the tree, answers proofs, collects what the
+      guest sends, feeds what it receives. With a tamper hook that can
+      rewrite any response.
+- [x] A test keystore, clearly marked as such: `test_keys`.
 
-Done when:
+Verified, the host side, without the Rust VM:
 
-- upstream's 100 KiB allocation application (`alloc_app.h`) runs to exit
-  code 0 with the same traffic as upstream: 403 page requests and 1 198
-  commits, checksum equal on both sides;
-- one flipped bit in a served page is refused by the MAC, and a genuine
-  but stale page with an honest proof is refused by the tree; in both
-  cases the guest is contained and no exit reaches the host;
-- the Rust VM runs against upstream's C host simulator and upstream's C
-  VM runs against the Rust host, in a test-only tool that builds
-  upstream's C code. This is the test of rule 1.
+- five packages (among them upstream's 100 KiB allocation application)
+  are upstream's byte for byte: manifest, signature, application hash,
+  root, and the MAC of every page; the specifications that upstream
+  refuses are refused;
+- recorded sessions of upstream's VM with upstream's host, replayed into
+  `PageServer`, get the same response to every request, and end in the
+  same state;
+- upstream's C VM runs against `PageServer`: the allocation application
+  exits with code 0 after 403 page requests and 1 198 commits, with the
+  checksum sent; a flipped bit is refused by the MAC and a stale page
+  with an honest proof by the tree, and in both cases no exit reaches
+  the host. This test builds upstream's C code: it runs when
+  `VANADIUM_UPSTREAM_DIR` names a checkout, and not in CI.
+
+Still to do, with the VM of milestone 5:
+
+- [ ] The same three runs with the Rust VM against `PageServer`:
+      allocation application, flipped bit, replay.
+- [ ] The Rust VM against upstream's C host simulator. With the run
+      above, this is the test of rule 1.
 
 ## 7. Syscalls and guest SDK
 
