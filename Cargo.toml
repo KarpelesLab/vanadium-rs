@@ -2,6 +2,10 @@
 # test bench: it is not published.
 [workspace]
 members = ["host"]
+# Cargo projects of their own, each with its own lock file and build
+# directory: the fuzz targets (nightly), the fault-injection campaign
+# (bare-metal firmware and its runner) and the guest SDK (RISC-V only).
+exclude = ["campaign", "fuzz", "sdk"]
 
 [package]
 name = "vanadium-rs"

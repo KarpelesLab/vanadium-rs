@@ -9,6 +9,9 @@
 extern crate std;
 
 pub mod cpu;
+pub mod ecall;
+pub mod flat;
+pub mod halt;
 pub mod merkle;
 pub mod platform;
 pub mod proof;
