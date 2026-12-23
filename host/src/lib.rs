@@ -14,6 +14,7 @@
 //! | [`server`] | the host: serves and stores the pages, and can be made dishonest | the page server of `hsm_sim.c` |
 //! | [`tree`] | the anti-replay tree that the host keeps | the tree of `hsm_sim.c` |
 //! | [`pipe`] | a device in a process of its own, served over two pipes | none: the framing of `host/tools/upstream/vm.c` |
+//! | [`upstream`] | upstream's C programs, built for the tests that run them | none |
 //!
 //! # Not for production
 //!
@@ -79,3 +80,4 @@ pub mod platform;
 pub mod server;
 pub mod test_keys;
 pub mod tree;
+pub mod upstream;

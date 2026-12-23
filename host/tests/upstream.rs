@@ -19,52 +19,40 @@
 mod common;
 
 use std::cell::Cell;
-use std::io::{BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use common::{Answer, PackageData, Trace, flip_first_page, hex, replay_first_commit, testdata};
+use common::{Answer, PackageData, Trace, flip_first_page, replay_first_commit, testdata};
+use vanadium_rs::platform::TransportError;
 use vanadium_rs::wire::{PAGE_RESPONSE_SIZE, Request};
+use vanadium_rs_host::pipe;
+use vanadium_rs_host::platform::Transport;
 use vanadium_rs_host::server::PageServer;
-
-/// The variable that holds the path of a checkout of ph-vanadium.
-const UPSTREAM_DIR: &str = "VANADIUM_UPSTREAM_DIR";
+use vanadium_rs_host::upstream::{CHECKOUT_VAR, Programs};
 
 /// What `stream_run_app` returns when a page is refused
 /// (`STREAM_RUN_ERROR_FETCH`).
 const ERROR_FETCH: i32 = -1;
 
-/// The length that ends the frames of `vm.c`, and that stands for a
-/// transport error in a reply.
-const FRAME_END: u32 = 0xffff_ffff;
+/// The programs of `host/tools/upstream/`, built once for all the tests,
+/// or `None` if the variable is not set: `test` is then reported as
+/// skipped.
+fn programs(test: &str) -> Option<&'static Programs> {
+    static BUILT: OnceLock<Option<Programs>> = OnceLock::new();
 
-/// The directory of the programs of `host/tools/upstream/`, built once
-/// for all the tests, or `None` if the variable is not set: `test` is
-/// then reported as skipped.
-fn programs(test: &str) -> Option<&'static Path> {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-
-    let Some(checkout) = std::env::var_os(UPSTREAM_DIR) else {
-        // Not `eprintln!`: the harness would keep it for itself.
-        let note = format!("skipped: {test}: {UPSTREAM_DIR} is not set\n");
-        std::io::stderr().write_all(note.as_bytes()).unwrap();
-        return None;
-    };
     let built = BUILT.get_or_init(|| {
         let build = Path::new(env!("CARGO_TARGET_TMPDIR")).join("upstream");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/upstream/build.sh");
-        let status = Command::new("sh")
-            .arg(script)
-            .arg(checkout)
-            .arg(&build)
-            .status()
-            .expect("a POSIX shell");
-        assert!(status.success(), "build.sh failed: {status}");
-        build
+        Programs::from_env(&build).expect("the programs of host/tools/upstream")
     });
-    Some(built)
+    if built.is_none() {
+        // Not `eprintln!`: the harness would keep it for itself.
+        let note = format!("skipped: {test}: {CHECKOUT_VAR} is not set\n");
+        std::io::stderr().write_all(note.as_bytes()).unwrap();
+    }
+    built.as_ref()
 }
 
 /// Runs a program to its end, and returns what it wrote on its standard
@@ -85,17 +73,6 @@ fn execute(program: &Path, arguments: &[&str]) -> String {
     errors
 }
 
-/// A child process that does not outlive the test.
-struct Vm(Child);
-
-impl Drop for Vm {
-    fn drop(&mut self) {
-        // Both fail if the child has ended, which is what is wanted.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// A run of upstream's VM.
 struct Run {
     /// Whether `stream_init_app` accepted the manifest.
@@ -110,77 +87,43 @@ struct Run {
     exchanges: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
-fn read_u32(from: &mut impl Read) -> std::io::Result<u32> {
-    let mut word = [0; 4];
-    from.read_exact(&mut word)?;
-    Ok(u32::from_le_bytes(word))
+/// The page server, and every exchange that it answered.
+struct Recorded {
+    server: PageServer,
+    exchanges: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+}
+
+impl Transport for Recorded {
+    fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError> {
+        let answer = self.server.handle(request, response);
+        let reply = answer.ok().map(|len| response[..len].to_vec());
+        self.exchanges.push((request.to_vec(), reply));
+        answer
+    }
 }
 
 /// Runs upstream's VM (`vm.c`) with `server` as its host: every
 /// `platform_io_exchange` of the VM is one call of `PageServer::handle`.
-fn run_vm(programs: &Path, mut server: PageServer) -> Run {
-    let mut vm = Vm(Command::new(programs.join("vm"))
-        .arg(hex(server.signature()))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the VM"));
-    let mut to_vm = vm.0.stdin.take().unwrap();
-    let mut from_vm = BufReader::new(vm.0.stdout.take().unwrap());
-    // Read apart, so that the VM never waits for room to write an error.
-    let mut stderr = vm.0.stderr.take().unwrap();
-    let errors = std::thread::spawn(move || {
-        let mut errors = String::new();
-        stderr.read_to_string(&mut errors).unwrap();
-        errors
-    });
-
-    let mut exchanges = Vec::new();
-    let mut serve = || -> std::io::Result<(bool, i32)> {
-        loop {
-            let len = read_u32(&mut from_vm)?;
-            if len == FRAME_END {
-                let started = read_u32(&mut from_vm)? != 0;
-                let verdict = read_u32(&mut from_vm)?.cast_signed();
-                return Ok((started, verdict));
-            }
-            let capacity = read_u32(&mut from_vm)?;
-            assert!(len < 1 << 20 && capacity < 1 << 20, "not a frame");
-            let mut request = vec![0; len as usize];
-            from_vm.read_exact(&mut request)?;
-
-            let mut response = vec![0; capacity as usize];
-            let reply = match server.handle(&request, &mut response) {
-                Ok(len) => {
-                    response.truncate(len);
-                    to_vm.write_all(&u32::try_from(len).unwrap().to_le_bytes())?;
-                    to_vm.write_all(&response)?;
-                    Some(response)
-                }
-                Err(_) => {
-                    to_vm.write_all(&FRAME_END.to_le_bytes())?;
-                    None
-                }
-            };
-            to_vm.flush()?;
-            exchanges.push((request, reply));
-        }
+fn run_vm(programs: &Programs, server: PageServer) -> Run {
+    let mut host = Recorded {
+        server,
+        exchanges: Vec::new(),
     };
-    let served = serve();
+    let mut vm = programs.vm(host.server.signature());
+    let run = pipe::run(&mut vm, &mut host).expect("the VM");
 
-    let status = vm.0.wait().expect("the end of the VM");
-    let errors = errors.join().unwrap();
-    let (started, verdict) = served.unwrap_or_else(|error| {
-        panic!("the VM stopped in the middle of a frame ({error}, {status}):\n{errors}")
-    });
+    let status = run.status;
+    let errors = String::from_utf8_lossy(&run.stderr).into_owned();
+    let end = run
+        .end
+        .unwrap_or_else(|error| panic!("{error} ({status}):\n{errors}"));
     assert!(status.success(), "the VM ended with {status}:\n{errors}");
     Run {
-        started,
-        verdict,
+        started: end.started,
+        verdict: end.verdict,
         errors,
-        server,
-        exchanges,
+        server: host.server,
+        exchanges: host.exchanges,
     }
 }
 
@@ -240,9 +183,9 @@ fn upstreams_vm_runs_the_allocation_application() {
     // The same run against upstream's host: but for what the keys of the
     // run encrypt and authenticate, the VM asked the same and was
     // answered the same, exchange for exchange.
-    let path = programs.join("trace-alloc100k-shape.txt");
+    let path = programs.dir().join("trace-alloc100k-shape.txt");
     execute(
-        &programs.join("vectors"),
+        &programs.path("vectors"),
         &["trace", "alloc100k", path.to_str().unwrap(), "--os-random"],
     );
     let upstream = Trace::load(&path);
@@ -282,8 +225,8 @@ fn counting(
 /// What upstream's own `test_tamper.c` writes on its standard error for
 /// `scenario`, with upstream's VM and upstream's host: the errors of the
 /// VM, in order. The test itself must pass.
-fn upstreams_errors(programs: &Path, scenario: &str) -> String {
-    execute(&programs.join("test_tamper"), &[scenario])
+fn upstreams_errors(programs: &Programs, scenario: &str) -> String {
+    execute(&programs.path("test_tamper"), &[scenario])
 }
 
 /// The `flip` scenario of upstream's `test_tamper.c`: one bit of the
@@ -359,9 +302,9 @@ fn the_test_data_is_what_upstream_generates() {
     let Some(programs) = programs("the_test_data_is_what_upstream_generates") else {
         return;
     };
-    let fresh = programs.join("testdata");
+    let fresh = programs.dir().join("testdata");
     std::fs::create_dir_all(&fresh).unwrap();
-    let vectors = programs.join("vectors");
+    let vectors = programs.path("vectors");
     execute(&vectors, &["packages", fresh.to_str().unwrap()]);
     for id in ["alloc8k", "echo", "raw", "raw-odd", "upstream-only"] {
         let path = fresh.join(format!("trace-{id}.txt"));
@@ -392,11 +335,11 @@ fn a_full_size_run_is_upstreams_byte_for_byte() {
         return;
     };
     let package = PackageData::load(&testdata(), "alloc100k");
-    let vectors = programs.join("vectors");
+    let vectors = programs.path("vectors");
 
     let mut requests = Vec::new();
     for options in [&[][..], &["--os-random"][..]] {
-        let path = programs.join("trace-alloc100k.txt");
+        let path = programs.dir().join("trace-alloc100k.txt");
         let mut arguments = vec!["trace", "alloc100k", path.to_str().unwrap()];
         arguments.extend_from_slice(options);
         execute(&vectors, &arguments);
