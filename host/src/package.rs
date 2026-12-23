@@ -291,6 +291,11 @@ impl Package {
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
+
+    /// Takes the package apart, for the host that serves it.
+    pub(crate) fn into_parts(self) -> (Manifest, [u8; TEST_SIGNATURE_SIZE], Vec<StoredPage>, Tree) {
+        (self.manifest, self.signature, self.pages, self.tree)
+    }
 }
 
 /// The addresses of the pages from `start` on, modulo 2^32.
