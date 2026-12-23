@@ -7,6 +7,7 @@
 //!
 //! **The keys are public.** See [`test_keys`].
 
+pub mod package;
 pub mod platform;
 pub mod test_keys;
 pub mod tree;
