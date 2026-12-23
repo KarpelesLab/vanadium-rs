@@ -437,7 +437,10 @@ Verified, the VM of milestone 5 against both hosts:
       `convertElf.py` and the build half of the HSM simulator:
       `vanadium_rs_host::elf` reads a guest's ELF file and makes its
       package, and the command `vanadium-host` (`info`, `run`) shows a
-      package or serves it to a device that is a process of its own.
+      package or serves it to a device that is a process of its own:
+      upstream's C VM, or `vanadium-device`, which is the VM of this
+      crate on the software platform
+      (`vanadium-host run guest.elf -- vanadium-device`).
       The pages of the package are the bytes of the file: the linker
       script of the SDK lays a guest out in whole pages, and a file
       that is not laid out so is refused. A package is made in memory

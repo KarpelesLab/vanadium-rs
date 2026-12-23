@@ -171,6 +171,9 @@ In host/ (the crate vanadium-rs-host, which is not published):
 - host/src/bin/vanadium-host.rs: new; the lines "Send" and "Exit" that
   it prints are those of upstream's test VM, vm/tests/vm.c, as
   sdk/runner/src/main.rs prints them.
+- host/src/bin/vanadium-device.rs: new; the command line and the last
+  frame of host/tools/upstream/vm.c of this port, around the VM of this
+  port.
 - host/tests/common/mod.rs (tests only): tamper_flip and tamper_replay
   of vm/tests/streaming/test_tamper.c, as closures.
 - host/tools/upstream/: vectors.c and vm.c include and link upstream

@@ -523,6 +523,50 @@ mod with_a_shell {
     }
 }
 
+/// The device of this repository, `vanadium-device`: the guest of the
+/// tests is three instructions that exit with 7. No C code is needed.
+#[test]
+fn run_serves_the_device_of_this_repository() {
+    let device = OsStr::new(env!("CARGO_BIN_EXE_vanadium-device"));
+    for (name, file) in [
+        ("guest.elf", guest()),
+        ("no-data.elf", guest_without_data()),
+    ] {
+        let path = write("device", name, &file);
+        let output = tool(&[
+            OsStr::new("run"),
+            path.as_os_str(),
+            OsStr::new("--"),
+            device,
+        ]);
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{errors}");
+        assert_eq!(text(&output.stdout), "Exit 7\n");
+        // The page of the three instructions, and no other: what
+        // upstream's VM asks for too.
+        assert_eq!(
+            errors,
+            "vanadium-host: verdict 7, 1 page requests, 0 page commits\n"
+        );
+    }
+}
+
+/// The device takes one argument, the signature in hexadecimal, and
+/// writes nothing on the pipe of the frames when it is not given that.
+#[test]
+fn the_device_wants_a_command_line() {
+    let device = env!("CARGO_BIN_EXE_vanadium-device");
+    for arguments in [&[][..], &["zz"], &["0"], &["00", "00"]] {
+        let output = Command::new(device)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the device starts");
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert_eq!(text(&output.stdout), "");
+    }
+}
+
 /// Upstream's C VM as the device: the guest of the tests is three
 /// instructions that exit with 7.
 #[test]
