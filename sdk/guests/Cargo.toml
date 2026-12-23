@@ -1,0 +1,30 @@
+# The example guests are a project of their own: they are built for the
+# guest target only, with their own profile.
+[workspace]
+
+[package]
+name = "vanadium-rs-sdk-guests"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Example guests of the vanadium-rs SDK: one program per file of src/bin."
+repository = "https://github.com/KarpelesLab/vanadium-rs"
+publish = false
+
+[dependencies]
+vanadium-rs-sdk = { path = ".." }
+
+[features]
+# The panic handler of the SDK sends the panic message to the host.
+panic-message = ["vanadium-rs-sdk/panic-message"]
+
+[lints.rust]
+missing_docs = "warn"
+
+# A guest is small first: its code is streamed to the device page by page.
+# The target has no unwinding: a panic aborts, in every profile.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

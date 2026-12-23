@@ -1,0 +1,4 @@
+# The guests only build for the guest target: make it the default, so that
+# `cargo build --release` in this directory builds them all.
+[build]
+target = "riscv32imc-unknown-none-elf"
