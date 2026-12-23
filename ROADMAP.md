@@ -405,8 +405,15 @@ Still to do, with the VM of milestone 5:
       guests in `sdk/guests/` and, in `sdk/runner/`, a loader and a flat
       machine on the interpreter that run them in tests. Not published
       yet.
-- [ ] Packaging tool: ELF to application package, replacing
-      `convertElf.py` and the build half of the HSM simulator.
+- [x] Packaging tool: ELF to application package, replacing
+      `convertElf.py` and the build half of the HSM simulator:
+      `vanadium_rs_host::elf` reads a guest's ELF file and makes its
+      package, and the command `vanadium-host` (`info`, `run`) shows a
+      package or serves it to a device that is a process of its own.
+      The pages of the package are the bytes of the file: the linker
+      script of the SDK lays a guest out in whole pages, and a file
+      that is not laid out so is refused. A package is made in memory
+      and served: there is no file format for one yet.
 
 Done when a guest written in Rust with the SDK, and one written in C with
 upstream's SDK, both hash a message with the syscall and send the digest
@@ -427,6 +434,12 @@ machines, not yet those of this crate:
 
 `sdk/tools/compare-upstream.sh` runs these comparisons, and
 `tools/check-upstream.sh` calls it.
+
+Through the whole host side: every example guest, packaged from its ELF
+file and served by `PageServer`, gives on upstream's C streaming VM the
+output and the exit code that it gives on the flat machine of the
+runner (echo only with an empty message: see the receive of
+decision 9).
 
 ## 8. Fault-injection evidence
 
@@ -544,7 +557,13 @@ published, and both are gated.
      upstream always reads the two bytes that follow;
    - an index that the authorization refuses is an error; a commit that
      the host did not acknowledge stops the pager.
-10. **Crate layout: a workspace.** The published crate is the device
+10. **The memory of a packaged guest is what its ELF file says**: the
+    zero-filled part of its data segment is its `bss` and its heap, and
+    the packager adds none by default. Upstream's test gives its
+    allocation application 100 KiB by hand; the same application built
+    with the SDK states them as a `static`, and gets upstream's layout.
+    The default stack is upstream's (`0x7fff0000` to `0x80000000`).
+11. **Crate layout: a workspace.** The published crate is the device
    side, `no_std`, with `glitchshield` as its only dependency. The
    reference platform, the packager and the page server are in `host/`,
    with `std` and `purecrypto`. The unit tests of the core have their own

@@ -146,6 +146,21 @@ In host/ (the crate vanadium-rs-host, which is not published):
   fatal request with bytes after the command and a send of more than
   512 bytes, where upstream answers. The tamper hook is a closure that
   returns the length of the reply or a transport error.
+- host/src/elf.rs: the loader reads the fields that
+  vm/tests/convertElf.py reads (vm/tests/elfdefs.h), and keeps its rule
+  of one loadable segment for each value of the flags. The segments
+  borrow the file, and a file that is not a static RV32 soft-float
+  executable is refused. The conversion to a specification is new:
+  upstream writes the specification of its one application by hand. The
+  default stack is STACK_START and STACK_END of
+  vm/tests/streaming/test_stream.c, and the default address of an absent
+  data section is ALLOC_APP_DATA_ADDR of vm/tests/streaming/alloc_app.h.
+- host/src/pipe.rs: new; the framing of host/tools/upstream/vm.c of
+  this port, which stands in for vm/platforms/std/platform_io.c.
+- host/src/upstream.rs: new; it runs host/tools/upstream/build.sh.
+- host/src/bin/vanadium-host.rs: new; the lines "Send" and "Exit" that
+  it prints are those of upstream's test VM, vm/tests/vm.c, as
+  sdk/runner/src/main.rs prints them.
 - host/tests/common/mod.rs (tests only): tamper_flip and tamper_replay
   of vm/tests/streaming/test_tamper.c, as closures.
 - host/tools/upstream/: vectors.c and vm.c include and link upstream

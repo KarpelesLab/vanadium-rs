@@ -67,6 +67,9 @@ fi
 echo "== upstream's VM against the page server of host/"
 VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test upstream
 
+echo "== upstream's VM, served by the command-line tool of host/"
+VANADIUM_UPSTREAM_DIR="$upstream" cargo test -p vanadium-rs-host --test cli run_serves_upstreams_vm
+
 echo "== the interpreter against upstream's"
 CPU_ORACLE="$build/cpu/cpu-oracle" CPU_ORACLE_COUNT="${CPU_ORACLE_COUNT:-1000000}" \
     cargo test --release --test cpu_oracle -- --ignored
@@ -93,6 +96,22 @@ else
         export CARGO_TARGET_DIR
     fi
     sdk/tools/compare-upstream.sh "$upstream" "$build/sdk" | tail -n 1
+fi
+
+echo "== the guests of sdk/ on upstream's VM, through the packager and the page server"
+if [ -z "$riscv_lib" ] || [ ! -d "$riscv_lib" ]; then
+    echo "skipped: the Rust target riscv32imc-unknown-none-elf is not installed"
+else
+    # The build directory of the SDK, whether the comparison above ran
+    # or not.
+    (
+        if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+            CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/sdk}/sdk"
+            export CARGO_TARGET_DIR
+        fi
+        VANADIUM_UPSTREAM_DIR="$upstream" cargo test --manifest-path sdk/Cargo.toml \
+            -p vanadium-rs-sdk-runner --test upstream
+    )
 fi
 
 echo "== ok"
