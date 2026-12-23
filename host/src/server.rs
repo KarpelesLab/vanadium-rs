@@ -171,6 +171,8 @@ impl PageServer {
     /// host takes two more requests, that the server refuses: a manifest
     /// or a fatal request with bytes after the command, and a send of more
     /// than [`SEND_MAX_SIZE`](vanadium_rs::wire::SEND_MAX_SIZE) bytes.
+    /// What upstream answers to them is kept in
+    /// `host/testdata/trace-upstream-only.txt`.
     ///
     /// # The tamper hook
     ///
