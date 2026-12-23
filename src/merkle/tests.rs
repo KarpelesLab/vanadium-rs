@@ -2,8 +2,8 @@
 // Rust port of ph-vanadium by ZKNox (see NOTICE).
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tests of the trusted state: against the reference tree, and against
-//! what a host can try.
+//! Tests of the trusted state: against the reference tree, against what a
+//! host can try, and against what upstream's C code answers.
 
 use std::format;
 use std::string::String;
@@ -12,6 +12,7 @@ use std::vec::Vec;
 use glitchshield::{Sealed, set_glitch_handler};
 
 use super::reference::ReferenceTree;
+use super::vectors::{Op, RawEntry, SECTIONS, Step, initial_entry};
 use super::*;
 use crate::proof::PROOF_NODE_SIZE;
 use crate::testutil::{TestPlatform, sha256};
@@ -921,4 +922,152 @@ fn a_verification_is_not_an_update() {
         .verify_proof(&mut world.platform, entry, proof(&nodes), &mut flow);
     ok.assert_true();
     let _ = flow.unseal(AFTER_UPDATE);
+}
+
+// ------------------------------------------------ 3. against upstream
+
+fn entry_of(raw: RawEntry) -> Entry {
+    Entry::new(raw.0, raw.1)
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "an even number of hex digits");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn digest(text: &str) -> Digest {
+    hex(text).try_into().expect("32 bytes")
+}
+
+/// The nodes of the proof of a step, as they are on the wire.
+fn nodes_of(step: &Step) -> Vec<u8> {
+    let nodes: Vec<u8> = step.proof.iter().flat_map(|node| hex(node)).collect();
+    assert_eq!(nodes.len(), step.proof.len() * PROOF_NODE_SIZE);
+    nodes
+}
+
+/// Each sequence that upstream's `merkle.c` was given, with the same
+/// proofs: the same answer, and the same root, size and last entry after
+/// every step.
+#[test]
+fn the_answers_and_the_roots_are_upstreams() {
+    panic_on_glitch();
+    for section in SECTIONS {
+        let mut platform = TestPlatform::new();
+        let mut tree = MerkleTree::new(&digest(section.root), section.size, entry_of(section.last));
+        for (number, step) in section.steps.iter().enumerate() {
+            let what = format!("{}, step {number} {}", section.name, step.note);
+            let nodes = nodes_of(step);
+            let answer = match step.op {
+                Op::Verify(entry) => verify(&tree, &mut platform, entry_of(entry), &nodes),
+                Op::Insert(entry) => insert(&mut tree, &mut platform, entry_of(entry), &nodes),
+                Op::Update(old, new) => update(
+                    &mut tree,
+                    &mut platform,
+                    entry_of(old),
+                    entry_of(new),
+                    &nodes,
+                ),
+            };
+            assert_eq!(answer, step.accepted, "{what}");
+            assert_state(
+                &tree,
+                &digest(step.root),
+                step.size,
+                entry_of(step.last),
+                &what,
+            );
+        }
+    }
+}
+
+/// The reference tree is upstream's host: the same roots, and for every
+/// honest step the proof that upstream's `proof_path` made.
+#[test]
+fn the_reference_tree_is_upstreams_host() {
+    let mut proofs = 0;
+    for section in SECTIONS {
+        let Some(len) = section.host else {
+            continue;
+        };
+        let mut host = ReferenceTree::new(sha256);
+        for index in 0..len {
+            host.push(entry_of(initial_entry(index)));
+        }
+        assert_eq!(host.root(), digest(section.root), "{}", section.name);
+        assert_eq!(host.len() as u32, section.size);
+        assert_eq!(host.last().unwrap_or(NO_ENTRY), entry_of(section.last));
+
+        for (number, step) in section.steps.iter().enumerate() {
+            let what = format!("{}, step {number} {}", section.name, step.note);
+            let index_of = |entry: RawEntry| {
+                let index = host.position(entry.0).expect("a page of the host");
+                assert_eq!(host.get(index), Some(entry_of(entry)), "{what}");
+                index
+            };
+            if step.honest {
+                let expected = match step.op {
+                    Op::Verify(entry) | Op::Update(entry, _) => host.proof(index_of(entry)),
+                    Op::Insert(_) if host.is_empty() => Vec::new(),
+                    Op::Insert(_) => host.proof(host.len() - 1),
+                };
+                assert_eq!(expected, nodes_of(step), "{what}");
+                assert!(step.accepted, "{what}");
+                proofs += 1;
+            }
+            if step.accepted {
+                match step.op {
+                    Op::Verify(_) => {}
+                    Op::Insert(entry) => host.push(entry_of(entry)),
+                    Op::Update(old, new) => {
+                        let index = index_of(old);
+                        host.replace(index, entry_of(new));
+                    }
+                }
+            }
+            assert_eq!(host.root(), digest(step.root), "{what}");
+            assert_eq!(host.len() as u32, step.size, "{what}");
+            assert_eq!(host.last().unwrap_or(NO_ENTRY), entry_of(step.last));
+        }
+    }
+    assert!(proofs > 0);
+}
+
+/// What the tests above rely on being in the vectors: every operation,
+/// accepted and refused, and the sizes around the powers of two.
+#[test]
+fn the_vectors_cover_what_they_should() {
+    let (mut accepted, mut refused) = ([0; 3], [0; 3]);
+    let mut sizes = Vec::new();
+    for section in SECTIONS {
+        assert!(!section.steps.is_empty(), "{}", section.name);
+        sizes.push(section.size);
+        for step in section.steps {
+            let kind = match step.op {
+                Op::Verify(_) => 0,
+                Op::Insert(_) => 1,
+                Op::Update(..) => 2,
+            };
+            if step.accepted {
+                accepted[kind] += 1;
+            } else {
+                refused[kind] += 1;
+                assert!(!step.honest && !step.note.is_empty());
+            }
+            sizes.push(step.size);
+        }
+    }
+    assert!(accepted.iter().all(|&count| count > 0), "{accepted:?}");
+    assert!(refused.iter().all(|&count| count > 0), "{refused:?}");
+    for size in [
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 256, 257,
+    ] {
+        assert!(sizes.contains(&size), "no tree of {size} entries");
+    }
+    for size in [4095, 4096, 4097, u32::MAX - 1, u32::MAX] {
+        assert!(sizes.contains(&size), "no tree of {size} entries");
+    }
 }

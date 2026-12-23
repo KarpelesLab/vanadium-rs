@@ -167,6 +167,8 @@ use crate::proof::{Entry, Proof, Side};
 mod reference;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vectors;
 
 /// Identifier under which [`MerkleTree::insert`] records its answer in the
 /// flow signature. Upstream's `VH_ID_MERKLE_INSERT`.
