@@ -1,0 +1,24 @@
+[package]
+name = "vanadium-rs"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "A tiny RISC-V (RV32IMC) virtual machine for secure elements, hardened against fault injection, with guest memory streamed in authenticated pages from an untrusted host. Rust port of ZKNox's ph-vanadium (work in progress)."
+repository = "https://github.com/KarpelesLab/vanadium-rs"
+readme = "README.md"
+keywords = ["riscv", "vm", "embedded", "fault-injection", "hardening"]
+categories = ["no-std", "no-std::no-alloc", "embedded", "emulators", "cryptography"]
+# Anchored, and explicit: tests, tools and the roadmap stay in the repository.
+include = ["/src/**", "/README.md", "/LICENSE", "/NOTICE", "/Cargo.toml"]
+
+[dependencies]
+# None yet. `glitchshield` (the fault-injection countermeasures of the
+# security perimeter) comes in with the first hardened module: declared
+# before it is used, it is an unused-dependency warning on every build.
+
+[lints.rust]
+# The VM core is meant to stay free of `unsafe`: see ROADMAP.md, "Rules of
+# the port".
+unsafe_code = "forbid"
+missing_docs = "warn"

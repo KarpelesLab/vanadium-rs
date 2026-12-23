@@ -1,0 +1,27 @@
+vanadium-rs
+
+This crate is a Rust port, in progress, of ph-vanadium, the portable and
+hardened version of the Vanadium RISC-V virtual machine developed by
+ZKNox:
+
+    https://github.com/ZKNoxHQ/ph-vanadium
+
+ph-vanadium is itself derived from Vanadium (vanadium-legacy) by Ledger:
+
+    https://github.com/LedgerHQ/vanadium-legacy
+
+Both are licensed under the Apache License, Version 2.0, and so is this
+port (see LICENSE).
+
+The design of the virtual machine, the streaming protocol and the
+hardening choices come from the original works. The port follows upstream
+commit dad78ec29935a641ffa34b2b54aa6bfd4bd82f84.
+
+No upstream code has been ported yet: version 0.0.0 is the project
+scaffold. As parts are ported, this file will list what was derived from
+which upstream file and what was changed.
+
+The GlitchShield library that ph-vanadium contains is ported separately,
+as the glitchshield crate, which this port will use:
+
+    https://github.com/KarpelesLab/glitchshield

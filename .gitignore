@@ -1,0 +1,4 @@
+/target
+# Library crate: the lock file is not committed.
+Cargo.lock
+/.claude/worktrees/
