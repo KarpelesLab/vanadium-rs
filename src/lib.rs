@@ -16,6 +16,7 @@ pub mod merkle;
 pub mod pager;
 pub mod platform;
 pub mod proof;
+pub mod vm;
 pub mod wire;
 
 #[cfg(test)]
