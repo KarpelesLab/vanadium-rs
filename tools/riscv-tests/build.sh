@@ -1,5 +1,6 @@
 #!/bin/sh
 # Copyright the vanadium-rs contributors.
+# Rust port of ph-vanadium by ZKNox (see NOTICE).
 # SPDX-License-Identifier: Apache-2.0
 #
 # Builds the rv32ui, rv32um and rv32uc suites of riscv-tests for this
