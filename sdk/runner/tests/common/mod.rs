@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the tests of the guests share: the build of the example guests,
-//! their ELF files and their packages.
+//! their ELF files, their packages, and in [`machines`] the machines that
+//! run them.
 //!
 //! The first test that needs a guest builds them all, with cargo, into the
 //! directory that cargo gives integration tests inside the build
@@ -11,6 +12,8 @@
 
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
+
+pub mod machines;
 
 use std::env;
 use std::ffi::OsString;
