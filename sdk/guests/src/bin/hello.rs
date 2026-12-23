@@ -6,6 +6,7 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use vanadium_rs_sdk as sdk;
 

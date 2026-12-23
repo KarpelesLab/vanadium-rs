@@ -106,8 +106,9 @@
 //!
 //! The crate needs `unsafe` for the `ecall` instruction, and at each call
 //! that hands a buffer to the machine. The entry point is assembly. A
-//! guest itself needs none: [`entry!`] exports the C symbol `main` for
-//! it, which is the one `unsafe` attribute of a program.
+//! guest itself needs none, and may forbid it, as the program above
+//! does: the `unsafe` attribute that exports its C symbol `main` is in
+//! [`entry!`].
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
