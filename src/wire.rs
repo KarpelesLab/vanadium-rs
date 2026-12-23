@@ -100,6 +100,10 @@ use crate::proof::{Entry, MAX_PROOF_SIZE};
 mod manifest;
 mod request;
 mod response;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod vectors;
 
 pub use manifest::{
     MANIFEST_NAME_SIZE, MANIFEST_SIZE, MANIFEST_VERSION, MANIFEST_VERSION_STRING_SIZE, Manifest,
