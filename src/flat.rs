@@ -151,9 +151,10 @@
 
 use glitchshield::{FlowSig, GsBool, SecU32, SecUsize, gs_if};
 
-use crate::cpu::{Bus, Cpu, Trap, Width, instruction_size, reg};
+use crate::cpu::{Bus, Cpu, Trap, Width, instruction_size};
 use crate::ecall::{self, Machine, Syscall};
 use crate::halt::{Halt, Verdict};
+use crate::vm::run::{self, Runnable};
 
 #[cfg(test)]
 mod tests;
@@ -425,40 +426,9 @@ impl<'a> Flat<'a> {
     /// A clean exit of the guest is recorded in `flow` under
     /// [`halt::STEP_EXIT`](crate::halt::STEP_EXIT): see [`Halt::verdict`].
     pub fn run(&mut self, cpu: &mut Cpu, fuel: u32, flow: &mut FlowSig) -> Verdict {
-        for _ in 0..fuel {
-            // The cheap test, once per instruction. Whatever stopped the
-            // guest latched it; the judgement is after the loop.
-            if !self.halt.is_running() {
-                break;
-            }
-
-            let pc = cpu.pc;
-            let Ok(inst) = self.fetch(pc) else {
-                break;
-            };
-            // Only the low 16 bits tell the length.
-            self.after = pc.wrapping_add(instruction_size(inst as u16));
-
-            if let Err(trap) = cpu.execute(inst, self) {
-                // What the mapper, the dispatch or the exit call stopped
-                // is latched already. The rest is latched here: what the
-                // interpreter reports, and a system call that failed.
-                if self.halt.is_running() {
-                    let detail = match trap {
-                        Trap::IllegalInstruction => inst,
-                        Trap::Syscall | Trap::Exit => cpu.regs[reg::T0],
-                        Trap::Fetch
-                        | Trap::Load
-                        | Trap::Store
-                        | Trap::Breakpoint
-                        | Trap::Buffer => cpu.pc,
-                    };
-                    self.halt.trap(trap, detail);
-                }
-                break;
-            }
-        }
-
+        // The loop of both machines: one cheap test of the halt state
+        // per instruction. The judgement is here, after it.
+        run::run(self, cpu, Some(fuel));
         self.halt.verdict(flow)
     }
 
@@ -471,6 +441,12 @@ impl<'a> Flat<'a> {
     /// [`run`](Self::run).
     pub fn halt(&self) -> &Halt {
         &self.halt
+    }
+}
+
+impl Runnable for Flat<'_> {
+    fn halt_mut(&mut self) -> &mut Halt {
+        &mut self.halt
     }
 
     /// Fetches the instruction at `pc`: 32 bits if a section has them,
@@ -499,6 +475,10 @@ impl<'a> Flat<'a> {
 
         self.halt.trap(Trap::Fetch, pc);
         Err(Trap::Fetch)
+    }
+
+    fn executing(&mut self, after: u32) {
+        self.after = after;
     }
 }
 
