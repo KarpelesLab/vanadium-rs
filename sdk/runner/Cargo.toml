@@ -11,6 +11,10 @@ publish = false
 [dependencies]
 vanadium-rs = { path = "../.." }
 
+[dev-dependencies]
+# Keccak-256, to check the digests of the system call. Tests only.
+purecrypto = { version = "0.10", default-features = false, features = ["hash"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
