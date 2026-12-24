@@ -7,23 +7,33 @@
  * upstream's HSM and host simulator: what vm/tests/streaming/test_stream.c
  * does for its hand-assembled application, for an ELF file.
  *
- *   stream-vm <program> [<data file>...]
+ *   stream-vm [--pages] <program> [<data file>...]
  *
  * The image is packaged as it is: the code is the segment that is
  * executable, with its address and its bytes; the data is the segment
  * that is writable, with its address, the bytes that the file has for it
  * as initialized data, and the rest of its size in memory as heap. Nothing
- * is padded or moved here: an image that is not made of whole pages is
- * refused by the simulator. The stack is where test_stream.c puts it.
+ * is padded or moved: an image that is not made of whole pages is refused
+ * by the simulator. The stack is where test_stream.c puts it.
+ *
+ * With --pages, each segment is first rounded out to the pages of 256
+ * bytes in which it has a byte, with zeros, and the simulator is given
+ * these pages: the layout of host/src/elf.rs of this repository, written
+ * a second time here, in C and without a line of that file, so that the
+ * manifest that upstream's simulator signs can be compared with the one
+ * of vanadium-host. Upstream has no tool that does this: a guest of its
+ * C SDK, as its linker lays it out, is not made of whole pages.
  *
  * Each data file is fed to the guest as upstream's test VM feeds it: its
  * length on 4 bytes, big-endian, then its bytes.
  *
  * The standard output has the text of the debug calls, then what the
  * guest sent, as one `Send <size>` and a line of hexadecimal, then
- * `Exit <code>` if the guest exited. The standard error has the traffic:
- * page requests and page commits. The status is 0 if the guest exited,
- * 1 if the VM stopped it, 2 if the image could not be packaged.
+ * `Exit <code>` if the guest exited. The standard error has the
+ * manifest as the simulator served it and its signature, in hexadecimal,
+ * and the traffic: page requests and page commits. The status is 0 if
+ * the guest exited, 1 if the VM stopped it, 2 if the image could not be
+ * packaged.
  *
  * Built by compare-upstream.sh, with upstream's sources.
  */
@@ -71,6 +81,64 @@ static uint8_t *read_file(const char *path, size_t *size)
     return data;
 }
 
+/* The address of the page of `addr`. */
+static uint64_t page_of(uint64_t addr)
+{
+    return addr - addr % PAGE_SIZE;
+}
+
+/* The address after the last page in which the `size` bytes at `addr` have
+ * a byte. Bytes that are none are in no page. */
+static uint64_t pages_end(uint64_t addr, uint64_t size)
+{
+    return size == 0 ? page_of(addr) : page_of(addr + size + PAGE_SIZE - 1);
+}
+
+/* The pages in which the `size` bytes at `addr` have a byte: these bytes
+ * at their addresses, and zeros before and after them. */
+static const uint8_t *pages(uint32_t addr, const uint8_t *bytes, size_t size, size_t *len)
+{
+    uint64_t start = page_of(addr);
+    uint8_t *padded;
+
+    *len = (size_t)(pages_end(addr, size) - start);
+    padded = calloc(*len + 1, 1);
+    if (padded == NULL) {
+        fprintf(stderr, "stream-vm: out of memory\n");
+        exit(2);
+    }
+    memcpy(padded + (addr - start), bytes, size);
+    return padded;
+}
+
+/* The manifest, as the VM was served it. */
+static uint8_t manifest[sizeof(struct manifest_s)];
+static size_t manifest_size;
+
+/* The hook that upstream's simulator has for a host that lies, used to
+ * look: it keeps the reply to the request of the manifest, and changes
+ * nothing. */
+static void observe(uint16_t cmd, const uint8_t *req, size_t req_len, uint8_t *resp,
+                    size_t *resp_len, void *ctx)
+{
+    (void)req;
+    (void)req_len;
+    (void)ctx;
+    if (cmd == CMD_REQUEST_MANIFEST && *resp_len <= sizeof(manifest)) {
+        memcpy(manifest, resp, *resp_len);
+        manifest_size = *resp_len;
+    }
+}
+
+static void print_hex(const char *what, const uint8_t *bytes, size_t size)
+{
+    fprintf(stderr, "stream-vm: %s ", what);
+    for (size_t i = 0; i < size; i++) {
+        fprintf(stderr, "%.2x", bytes[i]);
+    }
+    fprintf(stderr, "\n");
+}
+
 int main(int argc, char **argv)
 {
     static const uint8_t no_data[1];
@@ -82,10 +150,16 @@ int main(int argc, char **argv)
     size_t elf_size, signature_size, sent_size;
     uint64_t requests, commits;
     uint32_t exit_code = 0;
-    int verdict;
+    int verdict, started;
+    int in_pages = 0;
 
+    if (argc >= 2 && strcmp(argv[1], "--pages") == 0) {
+        in_pages = 1;
+        argv++;
+        argc--;
+    }
     if (argc < 2) {
-        fprintf(stderr, "usage: stream-vm <program> [<data file>...]\n");
+        fprintf(stderr, "usage: stream-vm [--pages] <program> [<data file>...]\n");
         return 2;
     }
 
@@ -120,19 +194,48 @@ int main(int argc, char **argv)
             fprintf(stderr, "stream-vm: a segment is not in the file\n");
             return 2;
         }
+        /* No section has a byte in the last page of the address space:
+         * the page has no end that is an address. */
+        if (in_pages && pages_end(ph->p_vaddr, ph->p_memsz) > 0xffffff00u) {
+            fprintf(stderr, "stream-vm: a segment does not fit in the address space\n");
+            return 2;
+        }
         if (ph->p_flags == (PF_R | PF_X) && spec.code == NULL && ph->p_filesz == ph->p_memsz) {
-            spec.code_start = ph->p_vaddr;
-            spec.code = elf + ph->p_offset;
-            spec.code_len = ph->p_filesz;
+            if (in_pages) {
+                spec.code_start = (uint32_t)page_of(ph->p_vaddr);
+                spec.code = pages(ph->p_vaddr, elf + ph->p_offset, ph->p_filesz, &spec.code_len);
+            } else {
+                spec.code_start = ph->p_vaddr;
+                spec.code = elf + ph->p_offset;
+                spec.code_len = ph->p_filesz;
+            }
         } else if (ph->p_flags == (PF_R | PF_W) && spec.data == no_data) {
-            spec.data_start = ph->p_vaddr;
-            spec.data = elf + ph->p_offset;
-            spec.data_len = ph->p_filesz;
-            spec.heap_size = ph->p_memsz - ph->p_filesz;
+            if (in_pages) {
+                /* The pages in which the file has a byte are initialized
+                 * data, and the pages after them, up to the last one in
+                 * which the segment has a byte, are the heap. */
+                spec.data_start = (uint32_t)page_of(ph->p_vaddr);
+                spec.data = pages(ph->p_vaddr, elf + ph->p_offset, ph->p_filesz, &spec.data_len);
+                spec.heap_size = (size_t)(pages_end(ph->p_vaddr, ph->p_memsz) - spec.data_start) -
+                                 spec.data_len;
+            } else {
+                spec.data_start = ph->p_vaddr;
+                spec.data = elf + ph->p_offset;
+                spec.data_len = ph->p_filesz;
+                spec.heap_size = ph->p_memsz - ph->p_filesz;
+            }
         } else {
             fprintf(stderr, "stream-vm: unexpected segment (flags 0x%x)\n", ph->p_flags);
             return 2;
         }
+    }
+    /* A page is of one section: all of it is read-only, or all of it can
+     * be written. */
+    if (in_pages && spec.code != NULL && spec.data != no_data &&
+        (uint64_t)spec.data_start < (uint64_t)spec.code_start + spec.code_len &&
+        (uint64_t)spec.code_start <= (uint64_t)spec.data_start + spec.data_len + spec.heap_size) {
+        fprintf(stderr, "stream-vm: the code and the data have a page in common\n");
+        return 2;
     }
 
     app = hsm_sim_create(&spec);
@@ -156,9 +259,13 @@ int main(int argc, char **argv)
         free(data);
     }
 
+    hsm_app_set_tamper(app, observe, NULL);
     hsm_app_attach(app);
     signature = hsm_app_signature(app, &signature_size);
-    if (!stream_init_app(signature, signature_size)) {
+    started = stream_init_app(signature, signature_size);
+    print_hex("manifest", manifest, manifest_size);
+    print_hex("signature", signature, signature_size);
+    if (!started) {
         fprintf(stderr, "stream-vm: the VM refuses the application\n");
         return 2;
     }

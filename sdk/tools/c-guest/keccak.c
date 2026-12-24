@@ -10,15 +10,20 @@
  * not give the whole message.
  *
  * compare-upstream.sh builds it with upstream's SDK and runs it next to
- * the Rust guest: both have to send the same digests, on both machines.
+ * the Rust guest: both have to send the same digests, on every machine.
+ *
+ * The two buffers that are received into are written first, as the Rust
+ * guest writes its own: upstream's streaming VM receives into the pages
+ * that it holds when the call is made, and a page of the stack is held
+ * once it was written.
  */
 
 #include "ecall.h"
 
 int main(void)
 {
-    uint8_t len[4];
-    uint8_t buf[100];
+    uint8_t len[4] = { 0 };
+    uint8_t buf[100] = { 0 };
     uint8_t digest[32];
     sha3_ctx_t ctx;
     size_t left;

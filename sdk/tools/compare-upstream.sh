@@ -3,8 +3,9 @@
 # Rust port of ph-vanadium by ZKNox (see NOTICE).
 # SPDX-License-Identifier: Apache-2.0
 #
-# Runs the same guests on upstream's machines and on the runner of this
-# directory, and compares what they give.
+# Runs the same guests on upstream's machines, on the runner of this
+# directory and on the streaming VM of this repository, and compares what
+# they give.
 #
 #   sdk/tools/compare-upstream.sh <ph-vanadium checkout> <work directory>
 #
@@ -14,31 +15,54 @@
 #     vm/tests/build.sh does;
 #   - upstream's streaming VM with its HSM and host simulator, as
 #     vm/tests/streaming/Makefile does, around stream-vm/harness.c, which
-#     packages an ELF file as it is;
+#     packages an ELF file as it is, or after its segments are rounded out
+#     to pages;
 #   - the runner (../runner), and the example guests (../guests) for
 #     riscv32imc-unknown-none-elf, a second time with the feature
 #     panic-message;
+#   - the host simulator and the device of this repository, vanadium-host
+#     and vanadium-device (../../host): the packager, the page server and
+#     the streaming VM, as two processes;
 #   - upstream's C SDK (mini-c-sdk/risc-v) and its test guest
 #     (mini-c-sdk/test/test.c), as their build.sh do, for RV32IMC;
 #   - c-guest/keccak.c, with upstream's C SDK.
 #
-# Then every case below runs on upstream's test VM and on the runner. A
-# case passes if the two standard outputs are the same (what the guest
-# printed and sent, and its exit code) and, where a digest is given, if it
-# is in them. The lines that upstream's VM prints when it stops a guest
-# are not the guest's, and are left out.
+# Then every case of the first list runs on upstream's test VM and on the
+# runner. A case passes if the two standard outputs are the same (what the
+# guest printed and sent, and its exit code) and, where a digest is given,
+# if it is in them. The lines that upstream's VM prints when it stops a
+# guest are not the guest's, and are left out.
 #
 # The Rust guests that do not need more than upstream's streaming VM gives
 # then run on it too, with the same comparison: this is what shows that
 # upstream's packaging takes the images as the linker script makes them.
 # The echo guest is not among them: it is written for flat memory. That
 # machine reverses a buffer inside one page, and receives into the pages
-# that it holds when the call is made. The status is 0 if every case
-# passes.
+# that it holds when the call is made.
+#
+# Last, every guest that a host can serve, in Rust and in C, runs on the
+# streaming VM of this repository: vanadium-host packages the file and
+# serves it to vanadium-device. A case passes if
+#
+#   - the output is the one of upstream's test VM: what the guest printed
+#     and sent, and its exit code;
+#   - where a digest is given, it is in that output;
+#   - the manifest and its signature are those that upstream's simulator
+#     makes of the same file;
+#   - the output and the traffic, page requests and page commits, are
+#     those of upstream's streaming VM, for the guests that run on it.
+#
+# The guests of upstream's C SDK are not laid out in whole pages, and
+# upstream has no tool that packages them. vanadium-host rounds their
+# segments out to pages; for upstream's simulator, stream-vm/harness.c
+# does the same, in C. The message of a million bytes is not in this
+# list: a host keeps 64 KiB for a guest to receive, upstream's as this
+# one. The status is 0 if every case passes.
 #
 # Needs: a C compiler for this host (CC, default cc), a RISC-V GCC with
 # newlib (RISCV_PREFIX, default riscv64-unknown-elf-), cargo with the
-# target riscv32imc-unknown-none-elf. Nothing is written in the checkout.
+# target riscv32imc-unknown-none-elf, awk. Nothing is written in the
+# checkout.
 set -eu
 
 usage='usage: compare-upstream.sh <ph-vanadium checkout> <work directory>'
@@ -47,6 +71,7 @@ mkdir -p "${2:?$usage}"
 work=$(cd "$2" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 sdk=$(dirname "$here")
+repository=$(dirname "$sdk")
 cc=${CC:-cc}
 prefix=${RISCV_PREFIX:-riscv64-unknown-elf-}
 target=riscv32imc-unknown-none-elf
@@ -95,6 +120,12 @@ cargo build --release --manifest-path "$sdk/guests/Cargo.toml" \
 runner=$work/runner/release/vanadium-rs-sdk-runner
 rust=$work/guests/$target/release
 rust_message=$work/guests-panic-message/$target/release
+
+echo "== the host simulator and the device of this repository"
+cargo build --release --manifest-path "$repository/host/Cargo.toml" \
+    --bins --target-dir "$work/host"
+host=$work/host/release/vanadium-host
+device=$work/host/release/vanadium-device
 
 echo "== upstream's C SDK and the C guests"
 c=$work/c
@@ -151,6 +182,8 @@ head -c 255 "$0" >"$m/255"
 head -c 1300 "$runner" >"$m/1300"
 head -c 4096 "$runner" >"$m/4096"
 head -c 4097 "$runner" >"$m/4097"
+# With its length, all that a host keeps for a guest to receive.
+head -c 65532 "$runner" >"$m/65532"
 
 failures=0
 cases=0
@@ -198,6 +231,90 @@ stream_case() {
     end=$(grep -a '^Exit ' "$up" | tail -n 1)
     printf '%-13s %-28s %-9s %s\n' "$verdict" "$name" "${end:-stopped}" \
         "$(sed -n 's/^stream-vm: verdict [-0-9]*, //p' "$up.err")"
+}
+
+# What upstream's test VM printed, as a host has it. That VM prints a
+# `Send` at each call of the guest. A host keeps what a guest sent in one
+# buffer, which is printed once the run has ended, after the text of the
+# debug calls.
+as_a_host() {
+    LC_ALL=C awk '
+        bytes { sent = sent $0; bytes = 0; next }
+        /^Send [0-9]+ $/ { size += $2; bytes = 1; next }
+        /^Exit -?[0-9]+$/ { end = $0; next }
+        { print }
+        END {
+            if (size > 0) { print "Send " size " "; print sent }
+            if (end != "") print end
+        }'
+}
+
+# vm_case <name> <digest or -> <file|pages|flat> <program> [<data file>...]
+#
+# The third argument says what upstream's streaming VM is for the guest:
+#   file    its simulator packages the file as it is, and its run is
+#           compared;
+#   pages   the same, once the segments are rounded out to pages;
+#   flat    its simulator packages the file as it is, and only the
+#           package is compared: the guest is written for flat memory.
+vm_case() {
+    name=$1
+    digest=$2
+    streaming=$3
+    program=$4
+    shift 4
+    cases=$((cases + 1))
+    out=$work/out/$name
+    verdict=ok
+    fail() { [ "$verdict" != ok ] || verdict=$1; }
+
+    $limit "$work/upstream-vm" "$program" "$@" 2>"$out.flat.err" |
+        grep -a -v -x -e 'mem_read failed 1' -e 'mem_write failed 1' |
+        as_a_host >"$out.flat" || :
+    pages=
+    [ "$streaming" != pages ] || pages=--pages
+    # shellcheck disable=SC2086 # pages is an option, or nothing
+    $limit "$work/stream-vm" $pages "$program" "$@" >"$out.stream" 2>"$out.stream.err" || :
+
+    # The same data files, as options of vanadium-host.
+    files=$#
+    for file in "$@"; do
+        set -- "$@" --message "$file"
+    done
+    shift "$files"
+    "$host" info "$program" --name guest --app-version 1.0 \
+        >"$out.package" 2>"$out.package.err" || :
+    # The device is started with one more argument, the signature. Its
+    # standard error has the text of the debug calls.
+    $limit "$host" run "$program" --name guest --app-version 1.0 --timeout 100 "$@" -- \
+        sh -c 'exec "$1" "$3" 2>"$2"' sh "$device" "$out.device.err" \
+        >"$out.sent" 2>"$out.host.err" || :
+    # The lines of the device itself are not the guest's.
+    {
+        grep -a -v '^vanadium-device: ' "$out.device.err" || :
+        cat "$out.sent"
+    } >"$out.vm"
+
+    cmp -s "$out.flat" "$out.vm" || fail DIFFERENT
+    if [ "$digest" != - ] && ! grep -a -q -x "$digest" "$out.vm"; then
+        fail 'WRONG DIGEST'
+    fi
+    for field in manifest signature; do
+        theirs=$(sed -n "s/^stream-vm: $field //p" "$out.stream.err")
+        ours=$(sed -n "s/^$field: *//p" "$out.package")
+        [ -n "$theirs" ] && [ "$theirs" = "$ours" ] || fail 'OTHER PACKAGE'
+    done
+    traffic=$(sed -n 's/^vanadium-host: verdict //p' "$out.host.err")
+    if [ "$streaming" != flat ]; then
+        cmp -s "$out.stream" "$out.vm" || fail DIFFERENT
+        theirs=$(sed -n 's/^stream-vm: verdict //p' "$out.stream.err")
+        [ -n "$theirs" ] && [ "$theirs" = "$traffic" ] || fail 'OTHER TRAFFIC'
+    fi
+
+    [ "$verdict" = ok ] || failures=$((failures + 1))
+    end=$(grep -a '^Exit ' "$out.vm" | tail -n 1)
+    printf '%-13s %-28s %-9s %s\n' "$verdict" "$name" "${end:-stopped}" \
+        "${traffic#*, }"
 }
 
 echo "== the same guests on upstream's test VM and on the runner"
@@ -262,6 +379,48 @@ stream_case stream-fault_panic-message - "$rust_message/fault_panic"
 stream_case stream-fault_illegal - "$rust/fault_illegal"
 stream_case stream-fault_store - "$rust/fault_store"
 stream_case stream-fault_load - "$rust/fault_load"
+
+echo "== the same guests on the streaming VM of this repository"
+vm_case vm-hello - file "$rust/hello"
+vm_case vm-keccak-empty "$empty" file "$rust/keccak" "$m/empty"
+vm_case vm-keccak-cc "$cc_" file "$rust/keccak" "$m/cc"
+vm_case vm-keccak-abc "$abc" file "$rust/keccak" "$m/abc"
+vm_case vm-keccak-block "$block" file "$rust/keccak" "$m/block"
+vm_case vm-keccak-255 - file "$rust/keccak" "$m/255"
+vm_case vm-keccak-1300 - file "$rust/keccak" "$m/1300"
+vm_case vm-keccak-65532 - file "$rust/keccak" "$m/65532"
+vm_case vm-alloc - file "$rust/alloc"
+vm_case vm-debug - file "$rust/debug"
+vm_case vm-fault_panic - file "$rust/fault_panic"
+vm_case vm-fault_panic-message - file "$rust_message/fault_panic"
+vm_case vm-fault_illegal - file "$rust/fault_illegal"
+vm_case vm-fault_store - file "$rust/fault_store"
+vm_case vm-fault_load - file "$rust/fault_load"
+vm_case vm-echo-empty - flat "$rust/echo" "$m/empty"
+vm_case vm-echo-abc - flat "$rust/echo" "$m/abc"
+vm_case vm-echo-255 - flat "$rust/echo" "$m/255"
+vm_case vm-echo-1300 - flat "$rust/echo" "$m/1300"
+vm_case vm-echo-4096 - flat "$rust/echo" "$m/4096"
+vm_case vm-echo-4097-refused - flat "$rust/echo" "$m/4097"
+vm_case vm-c-test - pages "$c/test.elf"
+vm_case vm-c-keccak-empty "$empty" pages "$c/keccak.elf" "$m/empty"
+vm_case vm-c-keccak-abc "$abc" pages "$c/keccak.elf" "$m/abc"
+vm_case vm-c-keccak-block "$block" pages "$c/keccak.elf" "$m/block"
+vm_case vm-c-keccak-255 - pages "$c/keccak.elf" "$m/255"
+vm_case vm-c-keccak-1300 - pages "$c/keccak.elf" "$m/1300"
+vm_case vm-c-keccak-65532 - pages "$c/keccak.elf" "$m/65532"
+
+# The guests of the two SDKs send the same digest of the same message
+# there too.
+for message in 255 1300 65532; do
+    cases=$((cases + 1))
+    verdict=ok
+    grep -a -q '^Send 32 $' "$work/out/vm-keccak-$message.vm" &&
+        cmp -s "$work/out/vm-keccak-$message.vm" "$work/out/vm-c-keccak-$message.vm" ||
+        verdict=DIFFERENT
+    [ "$verdict" = ok ] || failures=$((failures + 1))
+    printf '%-13s %s\n' "$verdict" "vm-keccak-$message and vm-c-keccak-$message"
+done
 
 echo "$cases cases, $failures failed; outputs in $work/out"
 [ "$failures" -eq 0 ]
