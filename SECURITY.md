@@ -39,7 +39,7 @@ released as the next version. Earlier versions get none: use the latest.
 yet.**
 
 - **Not finished.** Of the ten milestones of the
-  [roadmap](ROADMAP.md), 0 to 6 are done and 7 to 9 are in progress.
+  [roadmap](ROADMAP.md), 0 to 7 are done and 8 and 9 are in progress.
   The roadmap says what was verified at each.
 - **No independent review, no audit.** The code has had no independent
   human review and no audit. What checks it is its tests, and the
@@ -62,11 +62,13 @@ yet.**
   and have not been faulted, in a simulator or otherwise.
 - **Never on hardware.** No fault was injected in a device, and no
   side-channel measurement was made.
-- **Fuzzed, for what the host sends.** Seven targets in
+- **Fuzzed, for what the host sends.** Nine targets in
   [`fuzz/`](fuzz/README.md) check the answers of the pager, of the
-  start, of the wire format and of the tree against a model, on
-  arbitrary input. The roadmap says how long they ran and what they
-  found.
+  start, of the wire format, of the tree and of the machine as a whole,
+  with its system calls, against a model, on arbitrary input. The
+  roadmap says how long they ran and what they found. The interpreter
+  is shared by the machine and its model there: what checks it is the
+  comparison with upstream's.
 
 What the VM is meant to withstand, what it leaves to the platform and to
 the embedder, and what it does not protect against:

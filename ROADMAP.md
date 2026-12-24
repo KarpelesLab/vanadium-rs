@@ -602,6 +602,17 @@ published, and both are gated.
       with the error that it keeps for a fault. Such a manifest is now
       refused (decision 9). Each target was also run against 46
       deliberate defects of the crates, one at a time, and found each.
+      Two more targets run the machine as a whole against a model of
+      the nine calls: `vm` on an honest host, beside the flat machine,
+      and `vm_host` on a host that lies, which must end as the honest
+      run does or stop with the documented cause, and start again. A
+      platform that claims any length for a reply reaches the six
+      length checks of the pager, which no target reached before. Ten
+      minutes each, about 5 million runs, no defect; of twenty
+      deliberate defects of the machine and of its calls, each fails on
+      a seed of at least one of the two. They say nothing of the
+      decoding and the arithmetic, which the model shares with the
+      machine.
       CI replays the seeds on every push, and runs the fuzzer for a
       minute a target once a week (`.github/workflows/fuzz.yml`).
 - [x] RAM budget measured on a bare-metal build and compared with rule 3:
