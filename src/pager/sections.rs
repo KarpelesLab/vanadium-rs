@@ -172,8 +172,11 @@ fn aligned(value: u32) -> GsBool {
 /// The number of the first page that starts at `addr` or after it: at
 /// most 2^24, for an address in the last page.
 fn page_from(addr: u32) -> u32 {
+    /// A page is 2 to this power bytes.
+    const PAGE_SHIFT: u32 = PAGE_SIZE.trailing_zeros();
     let cut = u32::from(addr & OFFSET_MASK != 0);
-    (addr >> PAGE_SIZE.trailing_zeros()).wrapping_add(cut)
+    // Neither the shift nor the sum has an overflow to check for.
+    addr.wrapping_shr(PAGE_SHIFT).wrapping_add(cut)
 }
 
 /// Have the two sections no page in common?
