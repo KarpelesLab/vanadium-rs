@@ -47,6 +47,7 @@ pub const TARGETS: [Target; 7] = [
 ];
 
 use glitchshield::{FlowSig, GsBool};
+use vanadium_rs::pager::Start;
 
 /// Installs a glitch handler that aborts the process, which the fuzzer
 /// reports as a crash.
@@ -73,6 +74,22 @@ pub fn decided(answer: GsBool) -> bool {
     } else {
         panic!("a hardened answer that is not a decision: {answer:?}");
     }
+}
+
+/// What a start says, as plain values that a model can make: a [`Start`]
+/// is only made by the pager. The program counter, the stack pointer,
+/// and the name, the version and the hash of the application.
+pub type Said = (u32, u32, [u8; 32], [u8; 16], [u8; 32]);
+
+/// What `start` says.
+pub fn said(start: Start) -> Said {
+    (
+        start.pc(),
+        start.sp(),
+        *start.name(),
+        *start.version(),
+        *start.app_hash(),
+    )
 }
 
 /// A flow signature after the steps of `granted`, each with its decision.

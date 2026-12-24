@@ -80,7 +80,9 @@ fn main() -> ExitCode {
 
     let mut flow = FlowSig::new();
     let end = match vm.start(&signature, &mut flow) {
-        Ok(()) => {
+        // Which application it is does not matter to this device: it runs
+        // every application that is signed.
+        Ok(_) => {
             let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
             // Best effort: the run is over either way.
             let _ = std::io::stderr().write_all(vm.platform().debug_text());

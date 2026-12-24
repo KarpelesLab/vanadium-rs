@@ -48,7 +48,7 @@ use std::collections::HashSet;
 use glitchshield::FlowSig;
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::cpu::Width;
-use vanadium_rs::pager::{Pager, PagerError, STEP_START, Start};
+use vanadium_rs::pager::{Pager, PagerError, STEP_START};
 use vanadium_rs::platform::TransportError;
 use vanadium_rs::proof::Entry;
 use vanadium_rs::wire::{MANIFEST_SIZE, MAX_RESPONSE_SIZE, Manifest, Request, Section};
@@ -58,7 +58,7 @@ use vanadium_rs_host::test_keys::{TEST_APP_HMAC_SEED, TEST_HSM_KEY};
 use crate::input::{Input, filler};
 use crate::memory::{Layout, Memory, page_of, page_table, provided_page, share_a_page};
 use crate::tamper::{self, Reply};
-use crate::{flow_after, same_flow};
+use crate::{Said, flow_after, said, same_flow};
 
 /// Size of the description of the start in the input.
 pub const HEADER: usize = 6;
@@ -117,6 +117,20 @@ pub fn valid_manifest() -> Manifest {
 /// The little-endian word at `at`.
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+/// What a start on a manifest of these bytes says. The fields are read
+/// where the format has them: the name at 4, the version at 36, the hash
+/// at 52, the entry point at 84 and the end of the stack at 104.
+fn says(manifest: &[u8]) -> Said {
+    let field = |at: usize, len: usize| &manifest[at..at + len];
+    (
+        word(manifest, 84),
+        word(manifest, 104).wrapping_sub(4) & 0xffff_fff0,
+        field(4, 32).try_into().expect("the name"),
+        field(36, 16).try_into().expect("the version"),
+        field(52, 32).try_into().expect("the hash"),
+    )
 }
 
 /// Does a manifest of these bytes pass the checks that the documentation
@@ -442,10 +456,7 @@ pub fn run(data: &[u8]) {
     } else if no_seed {
         Err(PagerError::NoSeed)
     } else {
-        Ok(Start {
-            pc: word(&reply, 84),
-            sp: word(&reply, 104).wrapping_sub(4) & 0xffff_fff0,
-        })
+        Ok(says(&reply))
     };
 
     let guest_operations: Vec<[u8; RECORD]> = (0..usize::from(operations) % (MAX_OPERATIONS + 1))
@@ -464,7 +475,7 @@ pub fn run(data: &[u8]) {
         granted.push((STEP_CALLER, true));
     }
     let started = pager.start(&mut platform, &signature, &mut flow);
-    assert_eq!(started, expected, "the start");
+    assert_eq!(started.map(said), expected, "the start");
     assert_eq!(platform.transport().exchanges, 1, "a start is one exchange");
 
     // The answer is in the flow of the caller.
@@ -487,11 +498,13 @@ pub fn run(data: &[u8]) {
         let mut platform = SoftwarePlatform::with_test_keys(host).with_deterministic_random(3);
         let signature = hmac_sha256(&TEST_HSM_KEY, &[&valid]);
         let started = pager.start(&mut platform, &signature, &mut FlowSig::new());
-        let expected = Start {
-            pc: 0x0001_0000,
-            sp: 0x7fff_fff0,
-        };
-        assert_eq!(started, Ok(expected), "an honest start after a refusal");
+        let expected = says(&valid);
+        assert_eq!((expected.0, expected.1), (0x0001_0000, 0x7fff_fff0));
+        assert_eq!(
+            started.map(said),
+            Ok(expected),
+            "an honest start after a refusal"
+        );
         return;
     }
     assert_eq!(probe, Ok(()));

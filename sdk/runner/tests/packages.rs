@@ -271,9 +271,13 @@ impl Device {
         let start = pager
             .start(&mut platform, &signature, &mut FlowSig::new())
             .expect("a device starts the package");
-        assert_eq!(start.pc, manifest.pc);
+        assert_eq!(start.pc(), manifest.pc);
         // The stack pointer is in the last page of the stack.
-        assert!(start.sp < manifest.stack.end && manifest.stack.end - start.sp <= 16);
+        assert!(start.sp() < manifest.stack.end && manifest.stack.end - start.sp() <= 16);
+        // The application that was started is the one of the package.
+        assert_eq!(start.name(), &manifest.name);
+        assert_eq!(start.version(), &manifest.version);
+        assert_eq!(start.app_hash(), &manifest.app_hash);
         Self { platform, pager }
     }
 

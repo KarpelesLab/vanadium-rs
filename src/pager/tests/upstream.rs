@@ -369,7 +369,8 @@ fn run(pager: &mut Pager, platform: &mut Drawing, op: &Op) -> Option<u32> {
     match *op {
         Op::Start => {
             let start = pager.start(platform, &hex(SIGNATURE), &mut FlowSig::new());
-            assert_eq!(start, Ok(Start { pc: PC, sp: SP }));
+            let start = start.expect("upstream starts on this manifest");
+            assert_eq!((start.pc(), start.sp()), (PC, SP));
             Some(0)
         }
         Op::Fetch(addr) => pager.fetch(platform, addr).ok(),

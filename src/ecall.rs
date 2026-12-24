@@ -131,8 +131,8 @@
 //!    another candidate or none;
 //! 2. a hardened comparison authorizes it: the candidate is in the table
 //!    and its number is the one asked for. This is the security decision,
-//!    and its answer is a [`GsBool`], recorded in a [`FlowSig`] under
-//!    [`STEP_AUTHORIZED`];
+//!    and its answer is a [`GsBool`], recorded in a [`FlowSig`] of the
+//!    dispatch, which no caller sees;
 //! 3. the handler is called at the index that comes out of
 //!    [`FlowSig::unseal`]: reached without the authorization, the call
 //!    site is reported to the glitch handler and computes another index.
@@ -219,8 +219,9 @@ pub mod number {
 pub const MAX_IO_SIZE: u32 = 4096;
 
 /// Identifier under which [`dispatch`] records in its flow signature that
-/// the number of the call is in the table.
-pub const STEP_AUTHORIZED: u32 = ENUM_12;
+/// the number of the call is in the table. That signature is made for one
+/// call and no caller sees it: the identifier is not public.
+const STEP_AUTHORIZED: u32 = ENUM_12;
 
 /// What the index of the handler is combined with: zero on the path of an
 /// authorized call, and on no other.

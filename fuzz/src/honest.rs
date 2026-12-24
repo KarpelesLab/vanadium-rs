@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use glitchshield::FlowSig;
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::cpu::Width;
-use vanadium_rs::pager::{Pager, PagerError, RECEIVE_MAX_SIZE, STEP_START, Start};
+use vanadium_rs::pager::{Pager, PagerError, RECEIVE_MAX_SIZE, STEP_START};
 use vanadium_rs::platform::TransportError;
 use vanadium_rs::proof::Entry;
 use vanadium_rs::wire::{
@@ -46,7 +46,7 @@ use vanadium_rs_host::tree::{Tree, TreeProof};
 
 use crate::input::{Input, filler};
 use crate::memory::{Layout, Memory, Plan, initial_sp, page_of, provided_page, runnable};
-use crate::{flow_after, same_flow};
+use crate::{flow_after, said, same_flow};
 
 /// Size of one operation in the input.
 pub const RECORD: usize = 5;
@@ -241,6 +241,8 @@ impl Transport for PlainHost {
                 Ok(len)
             }
             Request::SendBuffer { .. } | Request::Exit { .. } | Request::Fatal => Ok(0),
+            // A request of a protocol that this host does not speak.
+            _ => Err(TransportError),
         }
     }
 }
@@ -370,13 +372,16 @@ impl<T: Host> Session<T> {
         let mut flow = FlowSig::new();
         let started = pager.start(&mut platform, signature, &mut flow);
         let expected = match runnable(manifest) {
-            true => Ok(Start {
-                pc: manifest.pc,
-                sp: initial_sp(manifest),
-            }),
+            true => Ok((
+                manifest.pc,
+                initial_sp(manifest),
+                manifest.name,
+                manifest.version,
+                manifest.app_hash,
+            )),
             false => Err(PagerError::Manifest),
         };
-        assert_eq!(started, expected, "the start");
+        assert_eq!(started.map(said), expected, "the start");
         let granted = flow_after(&[(STEP_START, true)]);
         assert_eq!(same_flow(&flow, &granted), started.is_ok(), "the flow");
         let probe = pager.read(&mut platform, 0, &mut []);

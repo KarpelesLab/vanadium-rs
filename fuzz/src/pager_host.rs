@@ -96,7 +96,7 @@ use std::rc::Rc;
 use glitchshield::FlowSig;
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::cpu::Width;
-use vanadium_rs::pager::{Pager, PagerError, RECEIVE_MAX_SIZE, STEP_START, Start};
+use vanadium_rs::pager::{Pager, PagerError, RECEIVE_MAX_SIZE, STEP_START};
 use vanadium_rs::platform::{AES_BLOCK_SIZE, Platform, TransportError};
 use vanadium_rs::proof::Entry;
 use vanadium_rs::wire::{
@@ -111,7 +111,7 @@ use vanadium_rs_host::test_keys::test_static_page_key;
 use crate::input::{Input, filler};
 use crate::memory::{Layout, Memory, Plan, page_of, provided_byte};
 use crate::tamper::{self, Reply};
-use crate::{flow_after, same_flow};
+use crate::{flow_after, said, same_flow};
 
 /// Size of one operation in the input.
 pub const RECORD: usize = 10;
@@ -1089,11 +1089,14 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
             return;
         }
         let manifest = self.package.manifest();
-        let expected = Start {
-            pc: manifest.pc,
-            sp: manifest.stack.end.wrapping_sub(4) & 0xffff_fff0,
-        };
-        assert_eq!(result, Ok(expected), "an honest start");
+        let expected = (
+            manifest.pc,
+            manifest.stack.end.wrapping_sub(4) & 0xffff_fff0,
+            manifest.name,
+            manifest.version,
+            manifest.app_hash,
+        );
+        assert_eq!(result.map(said), Ok(expected), "an honest start");
         self.state = State::Running;
 
         // The keys of the launch, in the order in which the pager draws

@@ -386,7 +386,7 @@ impl Device {
         let start = pager
             .start(&mut platform, &signature, &mut FlowSig::new())
             .expect("a device starts the package");
-        assert_eq!(start.pc, pc);
+        assert_eq!(start.pc(), pc);
         Self { platform, pager }
     }
 

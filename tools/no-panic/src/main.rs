@@ -28,8 +28,8 @@
 //!
 //! | Scenario | Of the crate |
 //! |---|---|
-//! | [`streaming`] | `vm::Vm`: start, run with a budget and without, reset, report_fatal, the accessors; with the calls of `Syscall::UPSTREAM` and with a table of the embedder; owning its platform and borrowing it; with 4 slots a cache and with 1, 2 and 3 |
-//! | [`paging`] | `pager::Pager` without the VM: every operation, in any order, with 4 slots a cache and with 2, 1 and 5 |
+//! | [`streaming`] | `vm::Vm`: start and what it says of the application, run with a budget and without, reset, report_fatal, the accessors; with the calls of `Syscall::UPSTREAM` and with a table of the embedder; owning its platform and borrowing it; with 4 slots a cache and with 1, 2 and 3 |
+//! | [`paging`] | `pager::Pager` without the VM: every operation, in any order, its state and its tree, with 4 slots a cache and with 2, 1 and 5 |
 //! | [`flat`] | `flat::Flat`: sections of any base and length, run, the output and the text of the debug calls |
 //! | [`tree`] | `merkle::MerkleTree`: verify_proof, insert and update, on any state and any proof |
 //! | [`messages`], [`proofs`] | every parser and every builder of `wire` and `proof`, on any bytes of any length and into buffers of any length |
@@ -51,7 +51,7 @@ use vanadium_rs::ecall::{self, Machine, Syscall, number};
 use vanadium_rs::flat::{Flat, Section, Sections};
 use vanadium_rs::halt::{Halt, Outcome, STEP_EXIT, Verdict};
 use vanadium_rs::merkle::{MerkleTree, STEP_INSERT, STEP_UPDATE, STEP_VERIFY};
-use vanadium_rs::pager::{Pager, PagerError, STEP_START};
+use vanadium_rs::pager::{Pager, PagerError, PagerState, STEP_START, Start};
 use vanadium_rs::platform::{
     AES_BLOCK_SIZE, AES256_KEY_SIZE, Platform, SEED_SIZE, SHA256_SIZE, Seed, SeedUnavailable,
     TransportError,
@@ -381,6 +381,35 @@ fn take_cpu(cpu: &Cpu) {
     }
 }
 
+/// Gives what a start says to the outside: where the guest starts, and
+/// which application it is.
+fn take_start(started: Result<Start, PagerError>) {
+    match started {
+        Ok(start) => {
+            note(start.pc());
+            note(start.sp());
+            take(start.name());
+            take(start.version());
+            take(start.app_hash());
+        }
+        Err(error) => note(u32::from(error == PagerError::Signature)),
+    }
+}
+
+/// Gives where a pager is to the outside, and whether it has a tree.
+fn take_pager<const CODE: usize, const STACK: usize, const DATA: usize>(
+    pager: &Pager<CODE, STACK, DATA>,
+) {
+    note(match pager.state() {
+        PagerState::NotStarted => 0,
+        PagerState::Running => 1,
+        PagerState::Stopped => 2,
+        // The states that a pager gains.
+        _ => 3,
+    });
+    note(u32::from(pager.tree().is_some()));
+}
+
 /// Gives the answer of an operation of the pager to the outside.
 fn report<T>(result: Result<T, PagerError>) {
     note(u32::from(result.is_ok()));
@@ -469,7 +498,7 @@ fn streaming<P: Platform, const CODE: usize, const STACK: usize, const DATA: usi
     let mut signature = [0u8; 72];
     loop {
         match word() & 7 {
-            0 => report(vm.start(part(&mut signature), &mut flow)),
+            0 => take_start(vm.start(part(&mut signature), &mut flow)),
             1 => {
                 let budget = if flag() { Some(word()) } else { None };
                 let verdict = vm.run(either(&own, upstream), budget, &mut flow);
@@ -481,6 +510,7 @@ fn streaming<P: Platform, const CODE: usize, const STACK: usize, const DATA: usi
                 take_cpu(vm.cpu());
                 note(u32::from(vm.halt().is_running()));
                 note(u32::from(vm.refusal() == Some(PagerError::Mac)));
+                take_pager(vm.pager());
                 judge(&vm.halt().verdict(&mut flow), &flow);
             }
             5 => {
@@ -504,13 +534,7 @@ fn paging<const CODE: usize, const STACK: usize, const DATA: usize>(device: &mut
     let mut buffer = [0u8; 700];
     loop {
         match word() & 15 {
-            0 => match pager.start(device, part(&mut buffer), &mut flow) {
-                Ok(start) => {
-                    note(start.pc);
-                    note(start.sp);
-                }
-                Err(error) => note(u32::from(error == PagerError::Signature)),
-            },
+            0 => take_start(pager.start(device, part(&mut buffer), &mut flow)),
             1 => pager.reset(),
             2 => match pager.fetch(device, word()) {
                 Ok(inst) => note(inst),
@@ -534,6 +558,18 @@ fn paging<const CODE: usize, const STACK: usize, const DATA: usize>(device: &mut
             },
             9 => report(pager.report_exit(device, word())),
             10 => report(pager.report_fatal(device)),
+            11 => take_pager(&pager),
+            // The tree of the pager, read by its embedder: a proof that
+            // nothing is known of, against the state that the device
+            // holds.
+            12 => {
+                if let (Some(tree), Ok(proof)) = (pager.tree(), Proof::parse(part(&mut buffer))) {
+                    let found = tree.verify_proof(device, any_entry(), proof, &mut flow);
+                    gs_if!((found) {
+                        note(1);
+                    });
+                }
+            }
             _ => break,
         }
     }

@@ -15,7 +15,7 @@ use std::vec::Vec;
 use glitchshield::{FlowSig, GsBool};
 
 use super::cache::{FREE, Lfsr};
-use super::{IDLE, Pager, PagerError, RUNNING, STEP_START, STOPPED, Start};
+use super::{IDLE, Pager, PagerError, PagerState, RUNNING, STEP_START, STOPPED, Start};
 use crate::PAGE_SIZE;
 use crate::cpu::{Width, instruction_size};
 use crate::platform::TransportError;
@@ -285,8 +285,19 @@ impl<const C: usize, const S: usize, const D: usize> World<C, S, D> {
         self.host.borrow_mut().tamper = None;
     }
 
+    /// The protected state of the pager. Wherever a test looks at it,
+    /// what the pager says of itself in plain is the same, and the tree
+    /// is there from the start to the reset.
     fn state(&self) -> u32 {
-        self.pager.state.get()
+        let state = self.pager.state.get();
+        let said = match state {
+            IDLE => PagerState::NotStarted,
+            RUNNING => PagerState::Running,
+            _ => PagerState::Stopped,
+        };
+        assert_eq!(self.pager.state(), said);
+        assert_eq!(self.pager.tree().is_some(), state != IDLE);
+        state
     }
 
     /// The slots of the three caches, in the order code, stack, data.

@@ -21,6 +21,7 @@ use super::*;
 use crate::cpu::reg::{A0, A1, T0, T1};
 use crate::ecall::number;
 use crate::halt::Outcome;
+use crate::pager::PagerState;
 use crate::testutil::{TestPlatform, panic_on_glitch, sign_manifest};
 use crate::wire::{Request, Section};
 
@@ -345,14 +346,14 @@ impl<const C: usize, const S: usize, const D: usize> World<C, S, D> {
         sign_manifest(&self.host.borrow().manifest.to_bytes())
     }
 
-    fn start(&mut self) -> Result<(), PagerError> {
+    fn start(&mut self) -> Result<Start, PagerError> {
         let signature = self.signature();
         self.start_with(&signature)
     }
 
     /// Starts the VM, and checks what the start records in the flow of
     /// its caller. After a refusal the embedder takes a new signature.
-    fn start_with(&mut self, signature: &[u8]) -> Result<(), PagerError> {
+    fn start_with(&mut self, signature: &[u8]) -> Result<Start, PagerError> {
         let result = self.vm.start(signature, &mut self.flow);
         self.steps.push((STEP_START, GsBool::TRUE));
         let accepted = format!("{:?}", self.flow) == flow_of(&self.steps);
@@ -903,8 +904,33 @@ fn nothing_runs_before_an_accepted_start() {
     // A refusal leaves a VM that can still be started.
     world.forget();
     world.host.borrow_mut().tamper = None;
-    assert_eq!(world.start(), Ok(()));
+    assert!(world.start().is_ok());
     assert_eq!(world.end(), Outcome::Exit(programs::OK_EXIT));
+}
+
+/// The start of the VM gives what the start of its pager gives: which
+/// application was accepted, as the signed manifest names it. The VM is
+/// no larger for it, and its pager says where it is.
+#[test]
+fn the_start_says_which_application_runs() {
+    let mut world: World = World::unstarted(&programs::OK);
+    assert_eq!(world.vm.pager().state(), PagerState::NotStarted);
+    assert!(world.vm.pager().tree().is_none());
+
+    let manifest = world.host.borrow().manifest.clone();
+    let start = world.start().expect("an honest start");
+    assert_eq!(start.name(), &manifest.name);
+    assert_eq!(start.version(), &manifest.version);
+    assert_eq!(start.app_hash(), &manifest.app_hash);
+    assert_eq!(start.pc(), world.vm.cpu().pc);
+    assert_eq!(start.sp(), world.vm.cpu().regs[crate::cpu::reg::SP]);
+    assert_eq!(world.vm.pager().state(), PagerState::Running);
+    assert!(world.vm.pager().tree().is_some());
+
+    assert_eq!(world.end(), Outcome::Exit(programs::OK_EXIT));
+    world.vm.reset();
+    assert_eq!(world.vm.pager().state(), PagerState::NotStarted);
+    assert!(world.vm.pager().tree().is_none());
 }
 
 /// The start sets the processor as upstream does: the entry point and
@@ -985,7 +1011,7 @@ fn a_reset_vm_was_never_started() {
         // point.
         *world.host.borrow_mut() = package(&WALK);
         world.forget();
-        assert_eq!(world.start(), Ok(()));
+        assert!(world.start().is_ok());
         assert_eq!(world.end(), Outcome::Exit(WALK_EXIT));
     }
 }

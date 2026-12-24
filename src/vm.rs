@@ -54,7 +54,9 @@
 //! 1. [`Vm::start`] asks the host for the manifest and checks everything
 //!    that [`Pager::start`] checks. The processor is then set to the entry
 //!    point of the application and to its stack pointer, and only then is
-//!    the run latched as running.
+//!    the run latched as running. It returns a [`Start`]: the name, the
+//!    version and the hash of the application that was started, from the
+//!    manifest that was accepted.
 //! 2. [`Vm::run`] executes the guest until it halts: an instruction is
 //!    fetched through the pager, executed by the interpreter, and the halt
 //!    state is tested once, cheaply, before the next one. The answer is
@@ -205,7 +207,10 @@
 //!
 //! A VM that is made at run time is made on the stack and moved, which
 //! costs more than its size once. [`Vm::new`] is `const`: a `static` is
-//! made where it stays.
+//! made where it stays. Its value is not all zeros, so that such a
+//! `static` is in `.data` and not in `.bss`: the 5064 bytes are in RAM,
+//! and their initial value is in the flash of the image as well, where
+//! the startup code copies it from.
 //!
 //! A run needs little stack beside that of the functions of the platform,
 //! and none that depends on the guest: there is no recursion, and the
@@ -219,7 +224,7 @@ use glitchshield::{FlowSig, Sealed, gs_if};
 use crate::cpu::{Bus, Cpu, Trap, Width, reg};
 use crate::ecall::{self, Machine, Syscall};
 use crate::halt::{Halt, Verdict};
-use crate::pager::{Pager, PagerError};
+use crate::pager::{Pager, PagerError, Start};
 use crate::platform::Platform;
 use crate::run::{self, Runnable};
 
@@ -248,7 +253,8 @@ const TOLD: Sealed = FlowSig::seal(&[STEP_EXIT], 0);
 /// zeros when the VM is dropped or [`reset`](Self::reset), within the
 /// limits that [`Pager`] documents: a VM is best created where it stays,
 /// which [`new`](Self::new) being `const` allows, and reset when its run
-/// is over.
+/// is over. A `static` VM costs its size in RAM and as much in flash: see
+/// [the memory of a VM](self#memory).
 pub struct Vm<P, const CODE: usize = 4, const STACK: usize = 4, const DATA: usize = 4> {
     /// The processor of the guest.
     cpu: Cpu,
@@ -360,6 +366,14 @@ impl<P, const CODE: usize, const STACK: usize, const DATA: usize> Vm<P, CODE, ST
         self.machine.refusal
     }
 
+    /// The pager of the VM, to read: where it is
+    /// ([`Pager::state`]) and the anti-replay tree as the device holds it
+    /// ([`Pager::tree`]), for diagnostics. Its operations are the VM's to
+    /// call.
+    pub fn pager(&self) -> &Pager<CODE, STACK, DATA> {
+        &self.machine.pager
+    }
+
     /// The platform of the device.
     pub fn platform(&self) -> &P {
         &self.machine.platform
@@ -391,6 +405,12 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize>
     /// set to the entry point and to the stack pointer of the
     /// application, and the run is latched as running, last.
     ///
+    /// The [`Start`] that is returned is the pager's: it says which
+    /// application was started, by the name, the version and the hash of
+    /// the manifest that was accepted. The VM does not keep them: an
+    /// embedder that needs them later keeps them. [`Start`] shows how to
+    /// act for one application only.
+    ///
     /// # Errors
     ///
     /// Those of [`Pager::start`], among them
@@ -409,7 +429,7 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize>
     ///
     /// The answer is recorded in `flow` under [`STEP_START`], by the
     /// pager: after a refusal the signature is one that nothing expects.
-    pub fn start(&mut self, signature: &[u8], flow: &mut FlowSig) -> Result<(), PagerError> {
+    pub fn start(&mut self, signature: &[u8], flow: &mut FlowSig) -> Result<Start, PagerError> {
         let machine = &mut self.machine;
         let start = machine
             .pager
@@ -418,8 +438,8 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize>
         // The processor as upstream starts it: every register at zero but
         // the stack pointer.
         self.cpu = Cpu::new();
-        self.cpu.pc = start.pc;
-        self.cpu.regs[reg::SP] = start.sp;
+        self.cpu.pc = start.pc();
+        self.cpu.regs[reg::SP] = start.sp();
         machine.refusal = None;
         machine.after = 0;
         machine.number = 0;
@@ -428,7 +448,7 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize>
         // state that is not the one of a machine that never ran is
         // reported there: the pager only starts once.
         machine.halt.start();
-        Ok(())
+        Ok(start)
     }
 
     /// Runs the guest until it halts, or for `budget` instructions if

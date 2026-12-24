@@ -48,9 +48,9 @@ fn refuses(world: &mut World, started: Result<Start, PagerError>, reason: PagerE
 fn an_honest_start_gives_the_entry_point_and_the_stack_pointer() {
     let mut world: World = World::unstarted(Layout::DEFAULT);
     let start = world.start().unwrap();
-    assert_eq!(start.pc, 0x1_0000);
+    assert_eq!(start.pc(), 0x1_0000);
     // 4 bytes below the end of the stack, aligned down to 16.
-    assert_eq!(start.sp, 0x7fff_fff0);
+    assert_eq!(start.sp(), 0x7fff_fff0);
 
     // One exchange: the manifest. No page was asked for.
     assert_eq!(world.platform.exchanges, 1);
@@ -67,6 +67,40 @@ fn an_honest_start_gives_the_entry_point_and_the_stack_pointer() {
     assert!(tree.holds(&host.manifest.tree_root, 6, Entry::new(0x2_0500, 0)));
     drop(host);
     world.check();
+}
+
+/// The start says which application it accepted: the name, the version
+/// and the hash of the manifest that the host served and that was signed,
+/// whole. A start that is refused says nothing: there is no `Start`.
+#[test]
+fn a_start_says_which_application_was_started() {
+    let mut world = with_manifest(|manifest| {
+        manifest.name = *b"an application of 32 bytes, full";
+        manifest.version = *b"12.345.678-rc.90";
+        manifest.app_hash = core::array::from_fn(|index| 0xa0 ^ index as u8);
+    });
+    let served = world.host.borrow().manifest.clone();
+
+    // Under the signature of another manifest, the same bytes name
+    // nothing.
+    let mut other = served.clone();
+    other.name[0] ^= 1;
+    let started = world.start_with(&sign_manifest(&other.to_bytes()));
+    refuses(&mut world, started, PagerError::Signature);
+
+    let start = world.start().unwrap();
+    assert_eq!(start.name(), &served.name);
+    assert_eq!(start.version(), &served.version);
+    assert_eq!(start.app_hash(), &served.app_hash);
+    // It is the hash that the static key of the pages was derived from.
+    assert_eq!(
+        world.pager.keys.hmac_static,
+        host::static_key(start.app_hash())
+    );
+    assert_eq!((start.pc(), start.sp()), (served.pc, 0x7fff_fff0));
+
+    // The pager keeps none of it: a second start has nothing to say.
+    assert_eq!(world.start(), Err(PagerError::AlreadyStarted));
 }
 
 /// The dynamic keys are the first two things that the device draws, the
@@ -92,7 +126,7 @@ fn the_stack_pointer_follows_the_end_of_the_stack() {
         let mut layout = Layout::DEFAULT;
         layout.stack = Section::new(end - 0x100, end);
         let mut world: World = World::unstarted(layout);
-        assert_eq!(world.start().unwrap().sp, sp);
+        assert_eq!(world.start().unwrap().sp(), sp);
         assert_eq!(world.pager.stack_bottom.get(), end);
     }
 }

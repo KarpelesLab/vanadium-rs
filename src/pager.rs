@@ -39,7 +39,7 @@
 //!
 //! | For | Operation |
 //! |---|---|
-//! | the machine | [`start`](Pager::start), [`reset`](Pager::reset) |
+//! | the machine | [`start`](Pager::start), [`reset`](Pager::reset), [`state`](Pager::state) |
 //! | the CPU | [`fetch`](Pager::fetch), [`load`](Pager::load), [`store`](Pager::store) |
 //! | the system calls | [`read`](Pager::read), [`write`](Pager::write), [`send`](Pager::send), [`receive`](Pager::receive) |
 //! | the end of a run | [`report_exit`](Pager::report_exit), [`report_fatal`](Pager::report_fatal) |
@@ -162,10 +162,18 @@
 //!   | What is stored | Path |
 //!   |---|---|
 //!   | the started state | [`STEP_START`] three times: signature, manifest, keys |
-//!   | a page of the code | [`STEP_REQUEST`], [`STEP_READ_ONLY`] |
-//!   | a writeable page | [`STEP_REQUEST`], [`STEP_VERIFY`] |
-//!   | the next counter of a page | [`STEP_COMMIT`], [`STEP_VERIFY`], [`STEP_UPDATE`] |
-//!   | the first counter of a new page | [`STEP_COMMIT`], [`STEP_NEW`], [`STEP_INSERT`] |
+//!   | a page of the code | the MAC is right; the page is of the code, at counter 0 |
+//!   | a writeable page | the MAC is right; [`STEP_VERIFY`] |
+//!   | the next counter of a page | the commit is allowed; [`STEP_VERIFY`], [`STEP_UPDATE`] |
+//!   | the first counter of a new page | the commit is allowed; the page is new; [`STEP_INSERT`] |
+//!
+//!   The steps that have no name here are the pager's own (`STEP_REQUEST`,
+//!   `STEP_READ_ONLY`, `STEP_COMMIT`, `STEP_NEW`, upstream's
+//!   `VH_ID_STREAM_REQ`, `VH_ID_STREAM_ACCEPT`, `VH_ID_STREAM_COMMIT` and
+//!   `VH_TOK_ACCEPT_PAGE`). They are recorded in a signature that the
+//!   pager makes for one exchange and that no caller sees, and they are
+//!   not public. [`STEP_START`] is: [`start`](Pager::start) also records
+//!   it in the signature of its caller.
 //!
 //! * What is stored is read back: a store that did not happen is reported
 //!   to the glitch handler.
@@ -199,11 +207,11 @@ use crate::PAGE_SIZE;
 use crate::bytes::copy_bytes;
 use crate::cpu::{Width, instruction_size};
 use crate::merkle::{MerkleTree, STEP_INSERT, STEP_UPDATE, STEP_VERIFY};
-use crate::platform::{AES_BLOCK_SIZE, Platform};
+use crate::platform::{AES_BLOCK_SIZE, Platform, SHA256_SIZE};
 use crate::proof::Entry;
 use crate::wire::{
-    self, COMMIT_REQUEST_SIZE, CommitRequest, MAX_RESPONSE_SIZE, Manifest, PageResponse,
-    SEND_REQUEST_MAX_SIZE, SectionId, SendRequest,
+    self, COMMIT_REQUEST_SIZE, CommitRequest, MANIFEST_NAME_SIZE, MANIFEST_VERSION_STRING_SIZE,
+    MAX_RESPONSE_SIZE, Manifest, PageResponse, SEND_REQUEST_MAX_SIZE, SectionId, SendRequest,
 };
 
 mod cache;
@@ -225,22 +233,22 @@ pub const STEP_START: u32 = ENUM_3;
 
 /// Identifier under which the pager records that the MAC of a page that
 /// the host served is right. Upstream's `VH_ID_STREAM_REQ`.
-pub const STEP_REQUEST: u32 = ENUM_4;
+const STEP_REQUEST: u32 = ENUM_4;
 
 /// Identifier under which the pager records that a page may be
 /// committed: its address is in a writeable section, and its counter can
 /// be incremented. Upstream's `VH_ID_STREAM_COMMIT`.
-pub const STEP_COMMIT: u32 = ENUM_5;
+const STEP_COMMIT: u32 = ENUM_5;
 
 /// Identifier under which the pager records that a page needs no proof:
 /// its address is in the code section, and it came at counter 0. The
 /// value is that of upstream's `VH_ID_STREAM_ACCEPT`.
-pub const STEP_READ_ONLY: u32 = ENUM_6;
+const STEP_READ_ONLY: u32 = ENUM_6;
 
 /// Identifier under which the pager records that a page that it creates
 /// does not exist yet: it is beyond what its section holds so far. The
 /// value is that of upstream's `VH_TOK_ACCEPT_PAGE`.
-pub const STEP_NEW: u32 = ENUM_7;
+const STEP_NEW: u32 = ENUM_7;
 
 /// Most bytes that one [`Pager::receive`] gives the guest: what the
 /// response buffer of upstream's device holds.
@@ -368,15 +376,126 @@ impl fmt::Display for PagerError {
 
 impl core::error::Error for PagerError {}
 
-/// Where the guest starts: what [`Pager::start`] takes from the manifest
-/// for the CPU.
+/// What a start accepted: which application was started, and where its
+/// guest starts. [`Pager::start`] and [`Vm::start`](crate::vm::Vm::start)
+/// return it.
+///
+/// Everything in it is read in the manifest that the host served, and is
+/// returned only once the start has accepted that manifest: its signature
+/// first. Of a manifest that is refused, nothing is returned. The pager
+/// and the VM do not keep it: the embedder that wants to know later which
+/// application runs keeps what it needs of it.
+///
+/// # Which application
+///
+/// [`name`](Self::name), [`version`](Self::version) and
+/// [`app_hash`](Self::app_hash) are what the signer wrote in the
+/// manifest. The VM computes none of them: it does not hash the pages of
+/// an application, it checks the MAC of each under a key that is derived
+/// from this hash.
+///
+/// They are plain bytes. An embedder that does something for one
+/// application only compares the hash in the hardened domain, records the
+/// answer in the flow signature of the launch, between the start and the
+/// run, and seals what it releases under the three steps:
+///
+/// ```
+/// use glitchshield::consts::ENUM_16;
+/// use glitchshield::{FlowSig, Sealed, ct, gs_if};
+/// use vanadium_rs::ecall::Syscall;
+/// use vanadium_rs::platform::Platform;
+/// use vanadium_rs::vm::{STEP_EXIT, STEP_START, Vm};
+///
+/// /// A step of the embedder: the application is the one that this
+/// /// device releases something for.
+/// const STEP_APPLICATION: u32 = ENUM_16;
+///
+/// /// What is released when that application exits with code 0.
+/// const RELEASED: Sealed =
+///     FlowSig::seal(&[STEP_START, STEP_APPLICATION, STEP_EXIT], 0x5EA1_ED00);
+///
+/// fn launch<P: Platform>(vm: &mut Vm<P>, signature: &[u8], expected: &[u8; 32]) -> Option<u32> {
+///     let mut flow = FlowSig::new();
+///     let start = vm.start(signature, &mut flow).ok()?;
+///
+///     let known = ct::eq(start.app_hash(), expected);
+///     flow.grant(STEP_APPLICATION, known);
+///     gs_if!((known) {} else {
+///         // Another application, signed as well: not run here.
+///         vm.reset();
+///         return None;
+///     });
+///
+///     let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
+///     vm.reset();
+///     gs_if!((verdict.exited_with(0)) {
+///         Some(flow.unseal(RELEASED))
+///     } else {
+///         None
+///     })
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start {
+    /// The program counter.
+    pc: u32,
+    /// The stack pointer.
+    sp: u32,
+    /// The name field of the manifest.
+    name: [u8; MANIFEST_NAME_SIZE],
+    /// The version field of the manifest.
+    version: [u8; MANIFEST_VERSION_STRING_SIZE],
+    /// The hash field of the manifest.
+    app_hash: [u8; SHA256_SIZE],
+}
+
+impl Start {
     /// The program counter: the entry point of the application.
-    pub pc: u32,
+    pub const fn pc(&self) -> u32 {
+        self.pc
+    }
+
     /// The stack pointer: 4 bytes below the end of the stack, aligned down
     /// to 16 bytes, as upstream sets it.
-    pub sp: u32,
+    pub const fn sp(&self) -> u32 {
+        self.sp
+    }
+
+    /// The name of the application: the field of the manifest, whole.
+    /// Upstream's tools write a C string there, padded with zeros.
+    pub const fn name(&self) -> &[u8; MANIFEST_NAME_SIZE] {
+        &self.name
+    }
+
+    /// The version of the application: the field of the manifest, whole.
+    /// Upstream's tools write a C string there, padded with zeros.
+    pub const fn version(&self) -> &[u8; MANIFEST_VERSION_STRING_SIZE] {
+        &self.version
+    }
+
+    /// The hash of the application, as the manifest gives it: the one
+    /// that the static key of the pages is derived from.
+    pub const fn app_hash(&self) -> &[u8; SHA256_SIZE] {
+        &self.app_hash
+    }
+}
+
+/// Where a pager is: the plain reading of its state, by
+/// [`Pager::state`].
+///
+/// For logs, diagnostics and tests. Nothing is to be decided on it: each
+/// operation of the pager decides on the state itself, in the hardened
+/// domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PagerState {
+    /// Not started, or reset: an access is [`PagerError::NotStarted`].
+    NotStarted,
+    /// Started: the pager serves its application.
+    Running,
+    /// Stopped on a commit that was not acknowledged: every operation is
+    /// [`PagerError::Stopped`] until [`Pager::reset`].
+    Stopped,
 }
 
 /// The paged memory of one guest: the keys, the page caches and the state
@@ -465,6 +584,9 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
     /// * the device has a seed, and none of the three keys is all zeros;
     /// * and only then the pager counts as started.
     ///
+    /// The [`Start`] that is returned says which application that
+    /// manifest names, and where its guest starts.
+    ///
     /// # Flow
     ///
     /// The answer is recorded in `flow` under [`STEP_START`]: after a
@@ -548,9 +670,14 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         self.state.set(flow.unseal(STARTED));
         self.state.eq(RUNNING).assert_true();
 
+        // Which application, and where it starts: from the manifest that
+        // the three verifications were about, and only here, after them.
         Ok(Start {
             pc: manifest.pc,
             sp: manifest.stack.end.wrapping_sub(4) & 0xffff_fff0,
+            name: manifest.name,
+            version: manifest.version,
+            app_hash: manifest.app_hash,
         })
     }
 
@@ -568,6 +695,32 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         self.lfsr = Lfsr::new();
         self.state.set(IDLE);
         self.state.eq(IDLE).assert_true();
+    }
+
+    /// Where the pager is: not started, serving its application, or
+    /// stopped.
+    ///
+    /// A plain reading of the protected state, for logs, diagnostics and
+    /// tests. An operation does not need it: it checks the state itself,
+    /// and answers [`PagerError::NotStarted`] or [`PagerError::Stopped`].
+    /// A state that is none of the three reads as stopped, as it does for
+    /// the operations.
+    pub fn state(&self) -> PagerState {
+        match self.running() {
+            Ok(()) => PagerState::Running,
+            Err(PagerError::NotStarted) => PagerState::NotStarted,
+            Err(_) => PagerState::Stopped,
+        }
+    }
+
+    /// The trusted state of the anti-replay tree as the device holds it
+    /// now, from the start on. `None` for a pager that is not started.
+    ///
+    /// For diagnostics and tests, which compare it with the tree of a
+    /// host. Borrowed for reading: the tree only changes through the
+    /// commits of the pager.
+    pub fn tree(&self) -> Option<&MerkleTree> {
+        self.tree.as_ref()
     }
 
     /// The instruction at `pc`, for [`Cpu::execute`](crate::cpu::Cpu::execute):
@@ -684,7 +837,10 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
     ///
     /// [`OutOfSection`](PagerError::OutOfSection) and what the request of
     /// a page can give, for the first page that is refused: the bytes
-    /// before it are in `buf`.
+    /// before it are in `buf`, and the rest of `buf` is as it was.
+    ///
+    /// How many bytes were copied is not returned: see
+    /// [`write`](Self::write).
     pub fn read<P: Platform>(
         &mut self,
         platform: &mut P,
@@ -716,7 +872,19 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
     /// [`ReadOnly`](PagerError::ReadOnly),
     /// [`OutOfSection`](PagerError::OutOfSection) and what the request of
     /// a page can give, for the first page that is refused: the bytes
-    /// before it are written.
+    /// before it are written, and nothing of that page or after it.
+    ///
+    /// # A copy that fails halfway
+    ///
+    /// How many bytes were copied is not returned, by
+    /// [`read`](Self::read), by `write` or by [`receive`](Self::receive):
+    /// an `Err` says that the copy is not whole, and which refusal ended
+    /// it. Nothing in the crate would read the count: the machine stops
+    /// the guest on such a refusal, or, for a receive into memory that
+    /// the guest may not write, tells it that it received nothing, as
+    /// upstream does. A caller that needs to know how far a copy went
+    /// makes it page by page: a call that stays within one page is whole
+    /// or copies nothing.
     pub fn write<P: Platform>(
         &mut self,
         platform: &mut P,
@@ -795,7 +963,10 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
     /// [`Transport`](PagerError::Transport);
     /// [`Response`](PagerError::Response) for more bytes than were asked
     /// for: none is copied. What [`write`](Self::write) gives: the bytes
-    /// before the page that is refused are written.
+    /// before the page that is refused are written, and the others are
+    /// lost: the host has given them, and the next receive is another
+    /// request. How many were written is not returned: see
+    /// [`write`](Self::write).
     pub fn receive<P: Platform>(
         &mut self,
         platform: &mut P,
