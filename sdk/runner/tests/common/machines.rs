@@ -68,6 +68,19 @@ pub fn on_flat_machine(image: &Image<'_>, input: &[u8]) -> Outcome {
     }
 }
 
+/// What `image` prints with the debug call on the flat machine of this
+/// crate, in one piece, with `input` as what the host gives the guest to
+/// receive.
+pub fn debug_text_on_flat_machine(image: &Image<'_>, input: &[u8]) -> Vec<u8> {
+    let mut machine = Machine::new(image).expect("the image is loaded");
+    machine.feed(input);
+    assert!(
+        !matches!(machine.run(FUEL), End::OutOfFuel),
+        "the guest is still running"
+    );
+    machine.debug_text()
+}
+
 /// Upstream's programs, built once for the tests of this binary from
 /// the checkout that `VANADIUM_UPSTREAM_DIR` names. Without the
 /// variable, `None`, and a line on the standard error that says that the
@@ -142,6 +155,8 @@ pub struct RustRun {
     pub end: halt::Outcome,
     /// What the pager refused first, if it refused anything.
     pub refusal: Option<PagerError>,
+    /// What the guest printed with the debug call, in one piece.
+    pub debug: Vec<u8>,
 }
 
 /// What the flow of a run that ended with an exit unseals to.
@@ -201,6 +216,7 @@ pub fn run_on_rust_vm(package: &Package, input: &[u8]) -> RustRun {
         },
         end,
         refusal: vm.refusal(),
+        debug: vm.platform().debug_text().to_vec(),
     }
 }
 

@@ -728,6 +728,11 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize> Mach
     fn trap(&mut self, trap: Trap, code: u32) {
         self.halt.trap(trap, code);
     }
+
+    /// Gives the text to the platform: [`Platform::debug`].
+    fn debug(&mut self, text: &[u8]) {
+        self.platform.debug(text);
+    }
 }
 
 /// A machine and the table of its system calls, for the time of a call

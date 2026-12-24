@@ -131,6 +131,19 @@ pub trait Platform {
     /// truncation. The core checks the returned length again, and treats
     /// every byte of the reply as hostile until it is authenticated.
     fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError>;
+
+    /// The guest has a text for whoever debugs it: the bytes of one debug
+    /// call as they are in guest memory, at most
+    /// [`DEBUG_MAX_SIZE`](crate::ecall::DEBUG_MAX_SIZE) of them.
+    /// Upstream's `printf` in `sys_debug`.
+    ///
+    /// The streaming VM calls this, and only in a build with the `debug`
+    /// feature of this crate. The default drops the text, which is what a
+    /// device in the field does. The text is the guest's and is not to be
+    /// trusted: it is no string of any encoding.
+    fn debug(&mut self, text: &[u8]) {
+        let _ = text;
+    }
 }
 
 /// A platform lent to the VM: the embedder keeps the value, and has it
@@ -176,5 +189,9 @@ impl<P: Platform + ?Sized> Platform for &mut P {
 
     fn exchange(&mut self, request: &[u8], response: &mut [u8]) -> Result<usize, TransportError> {
         (**self).exchange(request, response)
+    }
+
+    fn debug(&mut self, text: &[u8]) {
+        (**self).debug(text);
     }
 }

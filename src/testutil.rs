@@ -10,6 +10,7 @@
 
 use std::boxed::Box;
 use std::sync::Once;
+use std::vec::Vec;
 
 use glitchshield::{GsBool, ct, set_glitch_handler};
 use purecrypto::cipher::{Aes256, Cbc};
@@ -79,6 +80,8 @@ pub struct TestPlatform {
     random_counter: u64,
     /// Number of exchanges with the host so far.
     pub exchanges: usize,
+    /// The text of the debug calls so far, one call after the other.
+    pub debug: Vec<u8>,
 }
 
 impl TestPlatform {
@@ -89,6 +92,7 @@ impl TestPlatform {
             seed_available: true,
             random_counter: 0,
             exchanges: 0,
+            debug: Vec::new(),
         }
     }
 
@@ -175,6 +179,10 @@ impl Platform for TestPlatform {
             return Err(TransportError);
         }
         Ok(len)
+    }
+
+    fn debug(&mut self, text: &[u8]) {
+        self.debug.extend_from_slice(text);
     }
 }
 

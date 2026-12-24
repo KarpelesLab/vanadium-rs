@@ -44,7 +44,7 @@ Line counts include headers and are rounded.
 | `vm/src/memory.c`, `stream.c`, `keys.c` | 1 500 | page cache, streaming protocol, keys, run loop | milestone 5 |
 | `vm/platforms/std/` | 1 400 | portable crypto, test keystore, HSM and host simulator | milestone 6 |
 | `vm/tests/streaming/` | 500 | end-to-end and tamper tests | milestone 6 |
-| `vm/thirdparty/sha3/` | 650 | Keccak, for the syscall | milestone 7, not ported as such |
+| `vm/thirdparty/sha3/` | 650 | Keccak, for the syscall | milestone 7: its context layout only, in `ecall::keccak`; the permutation is written from FIPS 202 |
 | `mini-c-sdk/` | 400 | guest-side C SDK | milestone 7 |
 | `vm/tests/vm.c`, `vm_int.c` | 1 000 | ELF runners for `riscv-tests` | milestone 1, as tests |
 | `vm/platforms/ks3/` | 10 | allocator shim for Keystone 3 | not needed: the port does not allocate |
@@ -222,11 +222,11 @@ Verified:
   exit 142, reverse, receive, out-of-bounds store and load, write to
   code, unregistered syscall, syscall buffer past the data section,
   illegal instruction, `ebreak`, fuel exhaustion;
-- 247 programs, in two layouts of the sections, leave what upstream's
+- 350 programs, in two layouts of the sections, leave what upstream's
   hardened C harness leaves: result, cause, output, program counter,
-  registers and memory. `tools/flat-vectors/` runs upstream's code; nine
-  of the programs are the differences listed under "Decisions taken",
-  each pinned by a test;
+  registers and memory. `tools/flat-vectors/` runs upstream's code; 10
+  of the programs (14 in a build with the `debug` feature) are the
+  differences listed under "Decisions taken", each pinned by a test;
 - 60 000 random guests in each run of the tests agree with a plain model
   of the machine, byte for byte, and leave the memory around the
   sections alone; two million random guests were compared once with
@@ -413,18 +413,30 @@ Verified, the VM of milestone 5 against both hosts:
 - the example guests of the SDK, packaged from their ELF files, give on
   the VM what they give on the flat machine of the runner: hello, echo
   at 20 sizes up to 4 096 bytes across pages, the allocation, a panic,
-  and three ways of being stopped. The guests that hash or print wait
-  for those system calls (milestone 7).
+  and three ways of being stopped; and, with the system calls of
+  milestone 7, the guest that hashes and the one that prints, with the
+  same text printed.
 
 ## 7. Syscalls and guest SDK
 
-- [ ] `debug`, behind a feature, with its size check hardened.
-- [ ] `keccak256` init / update / final. The hash context lives in guest
-      memory between calls, in the layout of upstream's `sha3_ctx_t`
-      (25 state words, 24 buffer words, `rest`, `block_size`), and
-      crosses the boundary at every call: each field is validated before
-      it is used, and a context that is not one this VM could have
-      written is refused. The update loop is counted.
+- [x] `debug`, behind the feature `debug`, with its size check
+      hardened. With the feature the text goes to the machine: the flat
+      machine keeps it in a buffer, the streaming VM gives it to
+      `Platform::debug`, whose default drops it. Without the feature the
+      call is served and does nothing.
+- [x] `keccak256` init / update / final, in `ecall::keccak`. The hash
+      context lives in guest memory between calls, in the layout of
+      upstream's `SHA3_CTX` (25 state words, 24 buffer words, `rest`,
+      `block_size`), and crosses the boundary at every call. A context
+      is accepted if its block size is 136, its `rest` is below 136 and
+      the 56 bytes after the block are zero, which is every context
+      that these calls write; any other stops the guest, with memory
+      untouched. The state and the block are data. Hardened: the
+      acceptance of a context and the end of each piece of the message
+      in the device's buffer, which bound what is written in the memory
+      of the device. Plain: the permutation, the padding, and the loop
+      over the pieces of a message, where a skipped piece changes the
+      digest of the guest and nothing else.
 - [ ] A way for the embedder to register its own syscalls without forking
       the dispatcher.
 - [x] Guest SDK in Rust for `riscv32imc-unknown-none-elf`: entry point,
@@ -450,8 +462,29 @@ Done when a guest written in Rust with the SDK, and one written in C with
 upstream's SDK, both hash a message with the syscall and send the digest
 to the host, and the digest is right.
 
-Verified so far, with the system calls of the runner and of upstream's
-machines, not yet those of this crate:
+Verified, for the system calls of this crate:
+
+- Keccak-256: the known answers of the Keccak team for 0, 1, 135, 136,
+  137, 1 327 and 3 847 bytes, in one update and in uneven cuts; every
+  length from 0 to 420; each also equal to `purecrypto`'s;
+- **the same bytes as upstream**: 35 sessions of 149 calls leave the
+  context, the digest and guest memory that upstream's
+  `ecall_keccak256.c` leaves, after every call, a context that the
+  guest copied included (`tools/ecall-vectors/`). On a mapper that
+  hands out more than a block at a time, upstream leaves other bytes in
+  the unused part of the block; the state, `rest` and the digest are
+  the same;
+- contexts that these calls do not write: every bound of `block_size`
+  and `rest`, every single-bit flip of both, every byte after the
+  block, and 6 000 arbitrary contexts: the guest is stopped or served
+  as a plain model says, nothing outside the buffers is written, no
+  panic;
+- the guest of the SDK that hashes and the one that prints give on the
+  streaming VM what they give on the flat machine of the runner, text
+  included.
+
+Verified, with the system calls of the runner and of upstream's
+machines:
 
 - the nine example guests (hello, echo and reverse, Keccak-256, a
   100 KiB allocation, debug, and four ways of stopping) give the same
@@ -573,7 +606,14 @@ published, and both are gated.
    - a 16-bit instruction in the last two bytes of a section is fetched;
    - `reverse` copies the buffer through the machine, in bounded rounds:
      a buffer over two writeable sections that touch is reversed;
-   - the `debug` and `keccak256` calls are not served yet, and trap.
+   - a `keccak256` context is checked before it is used, and one that
+     the calls do not write stops the guest; every byte of a message
+     goes through the block of the context, so that on a mapper that
+     hands out more than a block at a time the unused bytes of that
+     block are not upstream's (the state and the digest are);
+   - an update of no byte still checks its context;
+   - the text of a `debug` call goes to the machine with all its bytes;
+     upstream prints it as a C string, up to its first zero byte.
 9. **Where the paged memory does not do what upstream's does**, each
    with the same requests on the wire for a guest and a host that are
    upstream's:

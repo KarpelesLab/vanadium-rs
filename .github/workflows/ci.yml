@@ -48,6 +48,11 @@ jobs:
       - name: Test (all features)
         run: cargo test --workspace --all-features
 
+      # `host` turns the `debug` feature on for the whole workspace: the
+      # device crate alone is the build without it.
+      - name: Test (the device crate, no features)
+        run: cargo test -p vanadium-rs
+
       # The crate is published from an `include` list and its documentation
       # is `include_str!("../README.md")`: check that what is in the archive
       # builds on its own.

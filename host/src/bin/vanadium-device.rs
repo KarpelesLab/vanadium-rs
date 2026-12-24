@@ -24,7 +24,9 @@
 //! ([`vanadium_rs_host::test_keys`]): it accepts what anyone signed with
 //! them. It is for tests and simulation.
 //!
-//! The standard output carries the frames and nothing else. The exit
+//! What the guest prints with the debug call is written to the standard
+//! error as it is, when the run has ended. The standard output carries
+//! the frames and nothing else. The exit
 //! status is 0 when the session was served to its last frame, whatever
 //! became of the guest: the host reads that from the last frame. It is 2
 //! for a wrong command line, 1 if the pipes failed, and 3 if the
@@ -80,6 +82,8 @@ fn main() -> ExitCode {
     let end = match vm.start(&signature, &mut flow) {
         Ok(()) => {
             let verdict = vm.run(&Syscall::UPSTREAM, None, &mut flow);
+            // Best effort: the run is over either way.
+            let _ = std::io::stderr().write_all(vm.platform().debug_text());
             // As upstream's `stream_run_app`: the exit code of the guest,
             // or a negative number when the VM stopped it.
             let verdict = match verdict.outcome() {

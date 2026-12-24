@@ -20,16 +20,16 @@ interpreter. See [Acknowledgements](#acknowledgements).
 yet.** The machine is there. It runs upstream's applications against
 upstream's host with, byte for byte, the requests that upstream's VM
 sends, and upstream's VM runs against the host of this repository. What
-is not there yet: the Keccak-256 and debug system calls, the measure of
-what the hardening is worth under injected faults for anything but the
-Merkle tree, and a review of the API.
+is not there yet: the measure of what the hardening is worth under
+injected faults for anything but the Merkle tree, and a review of the
+API.
 
 | Module | What it is | Checked against upstream |
 |---|---|---|
 | `cpu` | The RV32IMC interpreter: decode and execute, memory and system calls behind a trait | The official `riscv-tests` suites; the registers and bus accesses of upstream's interpreter on 34 441 instructions |
 | `wire` | The signed manifest and every message of the host protocol, both directions | The bytes of upstream's structures |
 | `merkle`, `proof` | The device's side of the anti-replay tree: root, size and last entry, updated on proofs | The answers and roots of upstream's tree for the same operations |
-| `halt`, `ecall`, `flat` | The hardened perimeter on flat memory: section mapper, system-call dispatch, latched halt state and verdict | The state that upstream's hardened harness leaves after 247 programs |
+| `halt`, `ecall`, `flat` | The hardened perimeter on flat memory: section mapper, system-call dispatch, latched halt state and verdict | The state that upstream's hardened harness leaves after 350 programs; for Keccak-256, the context and digest of upstream's calls after each of 149 calls |
 | `pager` | Guest memory in authenticated, encrypted pages that the host keeps: keys, page cache, request and commit | The requests and the final state of a recorded session of upstream's device |
 | `vm` | The machine: processor, paged memory, system calls and halt state as one value, started from a signed manifest and run to a hardened verdict | The exchanges of recorded sessions of upstream's VM, byte for byte; upstream's host simulator |
 | `platform` | The trait an integrator implements: SHA-256, HMAC, AES, random, device seed, signature check, transport | |

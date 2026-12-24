@@ -33,7 +33,9 @@
 
 mod common;
 
-use common::machines::{Case, Outcome, on_rust_vm, run_on_rust_vm, rust_vm_serves};
+use common::machines::{
+    Case, Outcome, debug_text_on_flat_machine, on_rust_vm, run_on_rust_vm, rust_vm_serves,
+};
 use common::{Build, package_of, pattern};
 use vanadium_rs::cpu::Trap;
 use vanadium_rs::ecall::number;
@@ -253,9 +255,9 @@ fn alloc() {
     );
 }
 
-/// The debug guest, which starts with a debug call: the text of its
-/// debug calls is not compared, what it sends is, which is the sum that
-/// the machine computed.
+/// The debug guest, which starts with a debug call: what it sends is the
+/// sum that the machine computed, and what it prints is the same text on
+/// both machines, a text longer than one call carries included.
 #[test]
 #[cfg_attr(
     not(guest_target),
@@ -273,6 +275,14 @@ fn debug() {
             sent: 142u32.to_le_bytes().to_vec()
         }]
     );
+
+    let image = cases[0].image();
+    let printed = run_on_rust_vm(&package_of(&image), &[]).debug;
+    assert_eq!(printed, debug_text_on_flat_machine(&image, &[]));
+    // A line, 1 600 bytes in more than one call, and a formatted line.
+    assert!(printed.starts_with(b"debug: a line\n0123456789"));
+    assert!(printed.ends_with(b" +!\ndebug: 42 + 100 = 142\n"));
+    assert_eq!(printed.len(), 14 + 1600 + 22);
 }
 
 #[test]

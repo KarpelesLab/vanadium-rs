@@ -56,7 +56,8 @@ printf 'int main(void) { return 0; }\n' > "$build/m32.c"
 if ${CC:-cc} -m32 -o "$build/m32" "$build/m32.c" 2>/dev/null; then
     flat=yes
     tools/flat-vectors/generate.sh "$upstream" "$build/flat"
-    generated="$generated src/flat/tests/vectors.rs"
+    tools/ecall-vectors/generate.sh "$upstream" "$build/ecall"
+    generated="$generated src/flat/tests/vectors.rs src/ecall/keccak/vectors.rs"
 fi
 # shellcheck disable=SC2086 # a list of paths
 if ! git diff --stat --exit-code -- $generated; then

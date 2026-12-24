@@ -157,6 +157,8 @@ pub struct SoftwarePlatform<T> {
     seed_available: bool,
     /// Number of exchanges asked of the transport so far.
     exchanges: u64,
+    /// The text of the debug calls of the guest so far.
+    debug: Vec<u8>,
 }
 
 impl<T: Transport> SoftwarePlatform<T> {
@@ -169,6 +171,7 @@ impl<T: Transport> SoftwarePlatform<T> {
             random: Random::Os,
             seed_available: true,
             exchanges: 0,
+            debug: Vec::new(),
         }
     }
 
@@ -214,6 +217,18 @@ impl<T: Transport> SoftwarePlatform<T> {
     /// included.
     pub fn exchanges(&self) -> u64 {
         self.exchanges
+    }
+
+    /// What the guest printed with the debug call so far, one call after
+    /// the other: bytes of the guest, which need not be text.
+    pub fn debug_text(&self) -> &[u8] {
+        &self.debug
+    }
+
+    /// The same, taken: the next call gives what the guest prints from
+    /// now on.
+    pub fn take_debug_text(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.debug)
     }
 }
 
@@ -274,6 +289,10 @@ impl<T: Transport> Platform for SoftwarePlatform<T> {
             return Err(TransportError);
         }
         Ok(len)
+    }
+
+    fn debug(&mut self, text: &[u8]) {
+        self.debug.extend_from_slice(text);
     }
 }
 

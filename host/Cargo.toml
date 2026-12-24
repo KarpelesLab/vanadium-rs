@@ -11,7 +11,9 @@ publish = false
 
 [dependencies]
 # The device side: the platform trait, the wire format, the proofs.
-vanadium-rs = { path = ".." }
+# With the debug call: this is the side that wants to read what a guest
+# prints.
+vanadium-rs = { path = "..", features = ["debug"] }
 # The manifest verification of the platform answers in the hardened domain.
 glitchshield = "0.2"
 # SHA-256, HMAC-SHA256, AES-256-CBC and the two random sources of the

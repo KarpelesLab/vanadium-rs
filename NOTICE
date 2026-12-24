@@ -58,11 +58,29 @@ What was derived from which upstream file, and what was changed:
   verdict that records a clean exit in a flow signature.
 - src/ecall.rs, from vm/src/ecall_dispatcher.c, vm/src/ecall.h and
   mini-c-sdk/api/ecall-nr.h and ecall-params.h. The five functions through
-  which the system calls reach the machine became a trait, with a sixth to
-  stop the guest. The table is a slice that the embedder passes. The
-  protected call became a step in a flow signature that releases the index
-  of the handler. A result is the whole of a0. The debug and keccak256
-  calls are not ported yet.
+  which the system calls reach the machine became a trait, with one more
+  to stop the guest and one for the text of the debug call. The table is a
+  slice that the embedder passes. The protected call became a step in a
+  flow signature that releases the index of the handler. A result is the
+  whole of a0.
+- src/ecall/keccak.rs, from vm/src/ecall_keccak256.c and the layout of
+  SHA3_CTX in vm/thirdparty/sha3/sha3.h. The context is validated before
+  it is used, and any other is refused; the message is read in pieces of
+  at most a block; the result is the whole of a0. The permutation and
+  the sponge are written from FIPS 202.
+- src/ecall/debug.rs, from vm/src/ecall_debug.c. The text goes to a
+  method of the machine, behind the `debug` feature, with all its bytes;
+  the size check is hardened.
+- src/ecall/keccak/vectors.rs (tests only): output of upstream's
+  ecall_keccak256.c and vm/thirdparty/sha3, run by tools/ecall-vectors/.
+- tools/ecall-vectors/driver.c: compiles with upstream's
+  ecall_keccak256.c, sha3.c and memzero.c and includes vm/src/page.h;
+  copies none.
+- src/ecall/keccak/kat.rs (tests only): known answers of the Keccak
+  team, as in the file keccak.vec of Botan 3.9.0; the answer for "abc"
+  as in the tests of go-ethereum.
+- src/ecall/keccak/reference.rs (tests only): adapted from
+  sdk/runner/src/keccak.rs of this repository.
 - src/ecall/demo.rs, from vm/src/ecall_demo.c. The reverse call copies the
   buffer through the machine in bounded rounds instead of reversing it
   through a host pointer.

@@ -1060,6 +1060,47 @@ fn a_run_in_slices_is_the_run() {
     }
 }
 
+/// The text of a debug call goes to the platform in a build with the
+/// `debug` feature, call after call, and nowhere in a build without it:
+/// the guest runs the same in both.
+#[test]
+fn the_text_of_a_debug_call_goes_to_the_platform() {
+    // The guest prints 8 bytes of its own code, then 3, then nothing.
+    let program = [
+        asm::syscall(number::DEBUG, ENTRY, 8),
+        asm::syscall(number::DEBUG, ENTRY + 1, 3),
+        asm::syscall(number::DEBUG, ENTRY, 0),
+        asm::exit(5),
+    ]
+    .concat();
+    let code: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
+
+    let mut world = World::<4, 4, 4>::new(&program);
+    assert_eq!(world.end(), Outcome::Exit(5));
+    let text = &world.vm.platform().debug;
+    if cfg!(feature = "debug") {
+        assert_eq!(text[..], [&code[..8], &code[1..4]].concat());
+    } else {
+        assert_eq!(text[..], []);
+    }
+
+    // A text that the pager refuses stops the guest where the text is
+    // read, which is in a build with the feature: nothing of it is
+    // printed. Without the feature the call reads nothing.
+    let program = [asm::syscall(number::DEBUG, 0x4000_0000, 4), asm::exit(6)].concat();
+    let mut world = World::<4, 4, 4>::new(&program);
+    let end = world.end();
+    if cfg!(feature = "debug") {
+        // The detail is the address after the call: 7 instructions.
+        assert_eq!(end, Outcome::Trap(Trap::Buffer, ENTRY + 7 * 4));
+        assert_eq!(world.vm.refusal(), Some(PagerError::OutOfSection));
+    } else {
+        assert_eq!(end, Outcome::Exit(6));
+        assert_eq!(world.vm.refusal(), None);
+    }
+    assert_eq!(world.vm.platform().debug[..], []);
+}
+
 /// The calls of the guest are those of the table that the embedder gives:
 /// its own calls, which reach the platform and the memory of the guest,
 /// and none that it leaves out.
