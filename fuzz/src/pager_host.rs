@@ -346,6 +346,7 @@ impl Kind {
             Request::RecvBuffer { max_size } => Self::Receive(max_size),
             Request::Exit { code } => Self::Exit(code),
             Request::Fatal => Self::Fatal,
+            _ => unreachable!("a request that the model does not know"),
         }
     }
 

@@ -687,11 +687,13 @@ fn messages() {
                 Request::RecvBuffer { max_size } => note(u32::from(max_size)),
                 Request::Exit { code } => note(code),
                 Request::Fatal | Request::RequestManifest => {}
+                // The requests that the protocol gains.
+                _ => {}
             }
         }
         Err(error) => note(u32::from(error == WireError::Command)),
     }
-    for command in &Command::ALL {
+    for command in Command::ALL {
         take(&command.to_bytes());
     }
     if let Some(command) = Command::from_id(word() as u16) {

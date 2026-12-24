@@ -15,7 +15,12 @@ use crate::platform::SHA256_SIZE;
 use crate::proof::Entry;
 
 /// The commands of the protocol: the 16-bit id that starts a request.
+///
+/// The protocol is upstream's, and these are its commands today. One that
+/// upstream adds is a variant more: a `match` outside of this crate has
+/// an arm for the commands that it does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(u16)]
 pub enum Command {
     /// Asks for a page of guest memory.
@@ -36,8 +41,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// Every command.
-    pub const ALL: [Self; 7] = [
+    /// Every command. A slice: how many there are is not in its type.
+    pub const ALL: &'static [Self] = &[
         Self::RequestPage,
         Self::CommitPage,
         Self::SendBuffer,
@@ -274,9 +279,13 @@ impl fmt::Debug for SendRequest<'_> {
 
 /// A request, as the host receives it.
 ///
-/// The variants are those of [`Command`]. The fields borrow the bytes that
-/// were parsed.
+/// The variants are those of [`Command`], and there is one more when the
+/// protocol has a command more: a host has an arm for the requests that
+/// it does not know, and refuses them. The fields of a variant are the
+/// layout of its request, which does not change. They borrow the bytes
+/// that were parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Request<'a> {
     /// The device asks for the page at `addr`.
     RequestPage {

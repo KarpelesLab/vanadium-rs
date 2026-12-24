@@ -226,6 +226,7 @@ impl Session {
                 Expected::Bytes(Vec::new())
             }
             Request::Fatal => Expected::Bytes(Vec::new()),
+            _ => unreachable!("a request that the table of the protocol does not have"),
         }
     }
 

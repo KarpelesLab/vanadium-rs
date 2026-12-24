@@ -215,6 +215,7 @@ pub fn expected_request(bytes: &[u8]) -> Result<Command, WireError> {
             }
             bytes.len()
         }
+        _ => unreachable!("a command that the table above does not have"),
     };
     if bytes.len() != length {
         return Err(WireError::Length);
@@ -243,6 +244,7 @@ fn built(request: &Request<'_>) -> Vec<u8> {
         Request::Exit { code } => exit_request(code).to_vec(),
         Request::Fatal => fatal_request().to_vec(),
         Request::RequestManifest => manifest_request().to_vec(),
+        _ => unreachable!("a request that the table of the protocol does not have"),
     }
 }
 
@@ -270,6 +272,7 @@ fn request(bytes: &[u8]) {
         }
         Request::Exit { code } => assert_eq!(code, word(bytes, 2)),
         Request::Fatal | Request::RequestManifest => {}
+        _ => unreachable!("a request that the table of the protocol does not have"),
     }
 }
 

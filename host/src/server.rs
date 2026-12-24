@@ -363,6 +363,8 @@ impl PageServer {
                 Ok(0)
             }
             Request::Fatal => Ok(0),
+            // A request of a protocol that this host does not speak.
+            _ => Err(TransportError),
         }
     }
 
