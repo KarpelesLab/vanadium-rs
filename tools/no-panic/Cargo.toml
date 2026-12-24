@@ -1,0 +1,46 @@
+[package]
+name = "vanadium-no-panic"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+description = "A bare-metal image that uses the whole device side of vanadium-rs on inputs the compiler cannot see through, and that only links if no panic path is reachable: rule 6 of the port, checked by check.sh"
+
+# A project of its own: its own workspace root, lock file and build
+# directory. The `cargo test` of the root crate never builds it.
+[workspace]
+
+[dependencies]
+vanadium-rs = { path = "../.." }
+# The glitch handler is registered at run time, which is the default of
+# the crate: the image has what an embedder has without asking for more.
+glitchshield = "0.2"
+
+[features]
+# The `debug` feature of the crate under test: the debug call hands the
+# text of the guest to the machine.
+debug = ["vanadium-rs/debug"]
+# The positive control of check.sh: one deliberate panic path, a slice
+# indexed with a number that the compiler knows nothing of. An image with
+# this feature must not link. Never set otherwise.
+control = []
+# Defines the symbol that the panic handler calls, so that an image with
+# a panic path links all the same and can be read: check.sh builds it to
+# say where a panic path comes from. Never set otherwise.
+explain = []
+
+[[bin]]
+name = "vanadium-no-panic"
+path = "src/main.rs"
+test = false
+bench = false
+doctest = false
+
+# check.sh sets opt-level, overflow-checks, debug-assertions, strip and
+# debug through CARGO_PROFILE_RELEASE_*, one configuration after the
+# other. Everything else is cargo's default for a release build, `lto`
+# and `codegen-units` included: nothing is removed that a default build
+# of an embedder would keep.
+[profile.release]
+panic = "abort"

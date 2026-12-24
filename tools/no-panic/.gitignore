@@ -1,0 +1,5 @@
+# Build output, when CARGO_TARGET_DIR does not name another directory.
+/target/
+# The lock file is not committed, as the root .gitignore says for the
+# whole repository.
+Cargo.lock
