@@ -34,6 +34,10 @@
 //!
 //! # Hardening
 //!
+//! The kinds of faults named here and in the comments (A1 to A6, S1 to
+//! S3) are those of `campaign/README.md`, which lists what was measured,
+//! what each check closed, at what cost, and what still succeeds.
+//!
 //! * The root is a [`SecBytes`]; the size and the two words of the last
 //!   entry are [`SecU32`]. A corrupted state is an invalid encoding, which
 //!   every operation reports to the glitch handler before it does anything
@@ -43,31 +47,39 @@
 //!   call that a fault sends into a function that writes one protected
 //!   word (the increment of the size instead of its read, the record of
 //!   a step that is given the address of the size) leaves a word that is
-//!   valid alone, and not with the others (kind S2).
+//!   valid alone, and not with the others (S2).
 //! * An answer is a [`GsBool`] that comes out of the comparison of a
 //!   digest with the stored root, or of the size with a constant: it is
 //!   never a `bool` on the way. The branches inside the operations are
 //!   [`gs_if!`] on such a word.
-//! * A new root is read back and compared with the digest it was made
-//!   from, and so is a new last entry: a store that did not happen is
-//!   reported, not left for the next proof to trip on.
+//! * A digest is compared with the root twice, and the two answers must
+//!   be the same word: one comparison is one call, with one pointer to
+//!   each side (A2). Between the comparison and the record of its answer,
+//!   nothing tests the answer or asserts that it is true: both load the
+//!   constant `TRUE` next to it (A1).
+//! * That the tree is empty, the one decision that needs no proof, is
+//!   made twice, by two comparisons with two operands (A3).
 //! * A block that writes the state ends by asserting the decision it was
 //!   entered on. [`gs_if!`] checks the decision on the way in, and a fault
 //!   can land behind that check: a branch whose target changed by one
-//!   bit, a jump that was skipped, a call through a stale return address.
-//!   The state is then written for a request that is refused; the
-//!   assertion at the end of the block is what such a fault meets (kind
-//!   S1 of the campaign).
+//!   bit, a jump that was skipped, a call through a stale return address
+//!   (S1).
+//! * A commit changes the root. The new root is compared with the one in
+//!   place before it is stored, and the answer of a commit is its
+//!   decision *and* the comparison of the stored root with the new one: a
+//!   commit that is accepted and is not in the root is the old version of
+//!   a page that verifies again (S3).
 //! * Each operation records its answer in the [`FlowSig`] of its caller,
 //!   see below.
-//!
-//! The kinds of faults that the comments name (A1 to A6, S1, S2) are those
-//! of `campaign/README.md`, which lists what was measured, what each
-//! check closed and what still succeeds.
 //!
 //! The loops over the nodes of a proof are plain, as upstream's: a round
 //! that is skipped gives another digest, which is a refusal when the
 //! digest is compared with the root.
+//!
+//! The entries and the proofs are plain values, in registers and on the
+//! stack for as long as an operation runs. What an operation establishes,
+//! it establishes of the entry that reached its hash; an entry that a
+//! fault changes on the way there is another request.
 //!
 //! # The flow signature
 //!
@@ -85,11 +97,33 @@
 //! | [`update`](MerkleTree::update) | [`STEP_VERIFY`], then [`STEP_UPDATE`]: it verifies the old entry first |
 //!
 //! After a refusal the signature is one that nothing expects, and an
-//! operation that did not run leaves its step missing. The caller either
-//! takes a word that its next action needs from [`FlowSig::unseal`], or
-//! ends its accepting branch with [`FlowSig::verify`]: both call the glitch
-//! handler unless every step is there, in order, each with a `TRUE`
-//! answer.
+//! operation that did not run leaves its step missing.
+//!
+//! # What a caller does with an answer
+//!
+//! One fault after the operation must not be an accepted request. That is
+//! the caller's to arrange:
+//!
+//! 1. The answer stays a [`GsBool`] and is tested with [`gs_if!`]. Taken
+//!    as a `bool`, it is one branch.
+//! 2. The accepting branch takes a word that its next action cannot do
+//!    without (an index, a mask, an increment, a command) from
+//!    [`FlowSig::unseal`]. The word is sealed at compile time, with
+//!    [`FlowSig::seal`], under the steps that the accepted operation
+//!    leaves, and is nowhere in the code: execution that a fault sends
+//!    into the branch, past the test or from anywhere else, finds a
+//!    signature without the steps, calls the glitch handler and gets
+//!    another word.
+//! 3. The refusing branch does nothing with the request.
+//! 4. The entry that the operation was given is the one that the next
+//!    action uses.
+//!
+//! Ending the accepting branch with [`FlowSig::verify`] and then acting
+//! with operands that are in the code is weaker, and measured so: the
+//! instructions that act are a jump away from the check. The campaign
+//! runs both callers on the same tree. Single faults that land in the
+//! accepting sequence succeed against the second one in most build
+//! configurations, and none does against the sealed one (A6).
 //!
 //! A page request, reduced to what concerns the tree:
 //!
