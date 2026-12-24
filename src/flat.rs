@@ -151,6 +151,8 @@
 //!   [`ecall::reverse`]. With sections that are far apart, as upstream's
 //!   are, it accepts and refuses the same buffers.
 
+use core::fmt;
+
 use glitchshield::{FlowSig, GsBool, SecU32, SecUsize, gs_if};
 
 use crate::bytes::copy_bytes;
@@ -166,7 +168,6 @@ mod tests;
 ///
 /// `B` is `&[u8]` for the code section, which the guest cannot write, and
 /// `&mut [u8]` for the others.
-#[derive(Debug)]
 pub struct Section<B> {
     /// Guest address of the first byte.
     pub base: u32,
@@ -179,6 +180,15 @@ impl<B> Section<B> {
     /// The section of `bytes` at the guest address `base`.
     pub const fn new(base: u32, bytes: B) -> Self {
         Self { base, bytes }
+    }
+}
+
+/// Shows where the section is, and not its bytes: they are guest memory.
+impl<B> fmt::Debug for Section<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Section")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
     }
 }
 
@@ -201,7 +211,6 @@ pub struct Sections<'a> {
 }
 
 /// A section behind its bounds: what the mapper decides on.
-#[derive(Debug)]
 struct Mapped<B> {
     /// Guest address of the first byte.
     base: SecU32,
@@ -298,7 +307,6 @@ fn range_mut(bytes: &mut [u8], start: usize, len: usize) -> Option<&mut [u8]> {
 }
 
 /// The mapper: the four sections, and the two ways into them.
-#[derive(Debug)]
 struct Memory<'a> {
     /// The code section. Nothing writes it: [`Memory::write`] does not
     /// look at it, and its bytes are borrowed for reading only.
@@ -360,7 +368,6 @@ impl<'a> Memory<'a> {
 /// calls for as long as it lives. The processor is the caller's: a
 /// [`Cpu`] with the program counter at the entry point and the stack
 /// pointer where the program expects it.
-#[derive(Debug)]
 pub struct Flat<'a> {
     /// The sections, behind the mapper.
     memory: Memory<'a>,
@@ -461,6 +468,14 @@ impl<'a> Flat<'a> {
     /// start of the buffer of [`collect_debug`](Self::collect_debug).
     pub fn debug_text(&self) -> &[u8] {
         self.debug.get(..self.printed).unwrap_or(&[])
+    }
+}
+
+/// Shows nothing of the machine: it holds guest memory, and what the
+/// guest received and sent.
+impl fmt::Debug for Flat<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Flat").finish_non_exhaustive()
     }
 }
 

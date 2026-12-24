@@ -4,6 +4,8 @@
 
 //! Requests: built by the device, parsed by the host.
 
+use core::fmt;
+
 use super::{
     COMMAND_SIZE, EXIT_REQUEST_SIZE, FATAL_REQUEST_SIZE, MANIFEST_REQUEST_SIZE, PAGE_REQUEST_SIZE,
     RECV_REQUEST_SIZE, Reader, SEND_MAX_SIZE, SEND_REQUEST_HEADER_SIZE, WireError, Writer,
@@ -134,7 +136,6 @@ pub const fn fatal_request() -> [u8; FATAL_REQUEST_SIZE] {
 /// [`parse_commit_response`](super::parse_commit_response).
 ///
 /// Port of upstream's `struct cmd_commit_page_s`.
-#[derive(Debug)]
 pub struct CommitRequest<'a> {
     /// `addr ‖ counter`, as it is in the request and under the MAC.
     entry: &'a [u8; Entry::SIZE],
@@ -188,6 +189,16 @@ impl<'a> CommitRequest<'a> {
     }
 }
 
+/// Shows which page is committed and at which counter, and not the page:
+/// it is guest memory in clear until the caller has encrypted it.
+impl fmt::Debug for CommitRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommitRequest")
+            .field("entry", &Entry::from_bytes(*self.entry))
+            .finish_non_exhaustive()
+    }
+}
+
 /// A send request, being built in place in a buffer of the caller.
 ///
 /// The guest's bytes are copied once, from guest memory into the request:
@@ -197,7 +208,6 @@ impl<'a> CommitRequest<'a> {
 /// [`parse_empty_response`](super::parse_empty_response).
 ///
 /// Port of upstream's `struct cmd_send_buffer_s`.
-#[derive(Debug)]
 pub struct SendRequest<'a> {
     /// Over exactly the bytes of the request.
     writer: Writer<'a>,
@@ -249,6 +259,16 @@ impl<'a> SendRequest<'a> {
             return Err(WireError::Length);
         }
         Ok(self.writer.into_buf())
+    }
+}
+
+/// Shows how many bytes are still to come, and not those that are there:
+/// they are guest memory.
+impl fmt::Debug for SendRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SendRequest")
+            .field("remaining", &self.remaining())
+            .finish_non_exhaustive()
     }
 }
 

@@ -870,3 +870,25 @@ fn a_session_over_the_test_platform() {
     }
     assert_eq!(platform.exchanges, 9);
 }
+
+/// The two requests that are built in place hold guest memory in clear:
+/// printing one shows what it is about, and none of its bytes.
+#[test]
+fn a_request_being_built_is_printed_without_its_bytes() {
+    let mut buf = [0; COMMIT_REQUEST_SIZE];
+    let mut request = CommitRequest::new(&mut buf, Entry::new(0x2000_0100, 7)).unwrap();
+    request.data_mut().fill(0x5a);
+    request.mac_mut().fill(0xa5);
+    assert_eq!(
+        std::format!("{request:?}"),
+        "CommitRequest { entry: Entry { addr: 536871168, counter: 7 }, .. }"
+    );
+
+    let mut buf = [0; SEND_REQUEST_MAX_SIZE];
+    let mut request = SendRequest::new(&mut buf, 5).unwrap();
+    request.push(&[0x5a; 3]).unwrap();
+    assert_eq!(
+        std::format!("{request:?}"),
+        "SendRequest { remaining: 2, .. }"
+    );
+}

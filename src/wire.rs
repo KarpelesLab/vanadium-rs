@@ -243,7 +243,6 @@ impl<'a> Reader<'a> {
 
 /// Writes a message field by field at the start of a buffer. Writing past
 /// the end of the buffer is [`WireError::Buffer`].
-#[derive(Debug)]
 struct Writer<'a> {
     buf: &'a mut [u8],
     /// Number of bytes written: at most `buf.len()`.

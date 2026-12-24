@@ -1285,3 +1285,21 @@ fn the_calls_are_those_of_the_table() {
     let verdict = machine.run(&mut guest.cpu(), 1000, &mut flow);
     assert_eq!(judge(&verdict, &flow), Outcome::Exit(142));
 }
+
+/// A machine and its sections say nothing of the memory of the guest when
+/// they are printed: where a section is, and nothing else.
+#[test]
+fn a_machine_is_printed_without_its_memory() {
+    let guest = Guest::new(&programs::OK);
+    let mut arena = guest.arena();
+    let sections = arena.lend();
+    let shown = std::format!("{sections:?}");
+    assert!(shown.starts_with("Sections { code: Section { base: "));
+    assert_eq!(shown.matches("..").count(), 4, "{shown}");
+    // No list of bytes: the bytes of a section are not shown.
+    assert!(!shown.contains('['), "{shown}");
+
+    let mut output = [0; 4];
+    let machine = Flat::new(sections, b"secret", &mut output, &Syscall::UPSTREAM);
+    assert_eq!(std::format!("{machine:?}"), "Flat { .. }");
+}
