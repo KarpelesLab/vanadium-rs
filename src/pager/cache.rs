@@ -112,8 +112,10 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Caches<CODE, STAC
 
     /// Frees every slot and erases every page.
     pub(super) fn clear(&mut self) {
-        for section in SectionId::ALL {
-            self.of_mut(section).iter_mut().for_each(Slot::clear);
+        for section in &SectionId::ALL {
+            for slot in self.of_mut(*section) {
+                slot.clear();
+            }
         }
     }
 }

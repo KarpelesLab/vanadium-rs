@@ -175,7 +175,8 @@ impl Manifest {
         // Every byte is written: the fields are `MANIFEST_SIZE` bytes in
         // all, which the tests check against upstream's bytes.
         let mut bytes = [0; MANIFEST_SIZE];
-        for (to, from) in bytes.iter_mut().zip(fields.into_iter().flatten()) {
+        let fields = fields.iter().flat_map(|field| field.iter());
+        for (to, from) in bytes.iter_mut().zip(fields) {
             *to = *from;
         }
         bytes
