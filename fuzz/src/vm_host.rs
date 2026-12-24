@@ -47,7 +47,10 @@
 //!   * what the host was sent is the start of what the honest run sends,
 //!     and the debug text is what was printed before the instruction;
 //!   * the verdict does not say exited, and the next call of `run` gives
-//!     it again without an exchange.
+//!     it again without an exchange;
+//!   * a reset then makes the VM one that was never started, whatever
+//!     the refusal left in the pager, and a start on an honest host gives
+//!     the honest run, to its end.
 //!
 //! * **The reply to the exit request** is not read: the guest has ended
 //!   with its code, whatever the host answers.
@@ -205,6 +208,24 @@ fn stopped<const C: usize, const S: usize, const D: usize>(
     trap
 }
 
+/// After a stop: a reset, a start on an honest host, and the honest run
+/// of `guest`, to its end or to the bound of a run.
+fn relaunch<const C: usize, const S: usize, const D: usize>(
+    device: &mut Device<C, S, D>,
+    guest: &Guest,
+) {
+    device.be_honest();
+    device.reset();
+    device.start().expect("an honest start after a stop");
+    let mut model = Model::new(guest);
+    model.run(STEPS, WORK);
+    device.run(match model.outcome() {
+        Outcome::Running => Some(model.steps()),
+        _ => None,
+    });
+    device.agrees_with(&model);
+}
+
 /// The session of a guest with a host that lies as `lies` say: see the
 /// [module documentation](self).
 fn check<const C: usize, const S: usize, const D: usize>(
@@ -250,6 +271,7 @@ fn check<const C: usize, const S: usize, const D: usize>(
             let trap = stopped(&mut device, &model, &before, exchange, error);
             stats.end = End::Stopped(trap, error);
             stats.steps = model.steps();
+            relaunch(&mut device, guest);
             stats.exchanges = device.exchanges();
             return stats;
         }

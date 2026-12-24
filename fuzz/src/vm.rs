@@ -498,6 +498,9 @@ impl<const C: usize, const S: usize, const D: usize> Device<C, S, D> {
             assert_eq!(self.host.borrow().exchanges, exchanges);
         }
         assert_eq!(self.started, outcome != Outcome::NotStarted);
+        // The plain view of the halt state says the same.
+        let running = self.vm.halt().is_running();
+        assert_eq!(running, outcome == Outcome::Running, "the halt state");
         self.outcome = outcome;
         outcome
     }
@@ -512,6 +515,11 @@ impl<const C: usize, const S: usize, const D: usize> Device<C, S, D> {
         platform.take_debug_text();
         self.host.borrow_mut().forget();
         self.idle();
+    }
+
+    /// From now on the host tells no lie.
+    pub fn be_honest(&mut self) {
+        self.host.borrow_mut().plan.clear();
     }
 
     /// What holds for a VM that is not started.

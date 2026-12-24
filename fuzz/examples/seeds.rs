@@ -798,8 +798,14 @@ fn vm_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
     };
     // The classes of the exchanges.
     let (any, manifest, code, page, commit, send, receive, exit) = (0, 1, 2, 3, 4, 5, 6, 7);
-    vec![
-        ("honest", seed("evictions", 0, [NONE; 3])),
+    // Every guest on an honest host: what the fuzzer makes its lies
+    // from.
+    let plain = guests.iter().map(|(name, ..)| {
+        let named: &'static str = Box::leak(format!("plain_{name}").into_boxed_str());
+        (named, seed(name, 0, [NONE; 3]))
+    });
+    let mut seeds: Vec<(&'static str, Vec<u8>)> = plain.collect();
+    seeds.extend([
         // Three starts that are refused, then the run.
         (
             "manifest",
@@ -1069,7 +1075,8 @@ fn vm_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
                 End::Stopped(Load, Transport),
             ),
         ),
-    ]
+    ]);
+    seeds
 }
 
 /// The operations of an honest session, on the pages of `table`.
