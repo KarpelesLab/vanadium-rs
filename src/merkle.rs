@@ -373,10 +373,15 @@ impl MerkleTree {
         proof: Proof<'_>,
         flow: &mut FlowSig,
     ) -> GsBool {
+        // Whether the two entries are the same, from the entries as they
+        // come in: they are plain values, which the steps below keep in
+        // registers and on the stack across every hash.
+        let same = SecU32::from(old.addr).eq(new.addr) & SecU32::from(old.counter).eq(new.counter);
+
         // 1. The proof must be a proof of the old entry: the host's tree
         //    did hold this address at this counter.
         let ok = self.verify_proof(platform, old, proof, flow);
-        let done = self.replace(platform, ok, old, new, proof);
+        let done = self.replace(platform, ok, same, old, new, proof);
         flow.grant(STEP_UPDATE, done);
         done
     }
@@ -387,6 +392,7 @@ impl MerkleTree {
         &mut self,
         platform: &mut P,
         ok: GsBool,
+        same: GsBool,
         old: Entry,
         new: Entry,
         proof: Proof<'_>,
@@ -396,12 +402,12 @@ impl MerkleTree {
             let leaf = hash_entry(platform, new);
             let root = proof_hash(platform, leaf, proof);
             // Another entry is another root. The digests of the proof of
-            // `old` are still where the same steps have just left them:
-            // a copy or a hash that a fault loses here gives the root
-            // that is there already (S3).
-            if old != new {
-                self.root.eq_bytes(&root).assert_false();
-            }
+            // `old` are still where the same steps have just left them,
+            // and so is `old`: a copy or a hash that a fault loses here,
+            // or a register that comes back from a call with the other
+            // entry, gives the root that is there already (S3). `same`
+            // was decided before any of that.
+            (self.root.eq_bytes(&root) & !same).assert_false();
             self.root = SecBytes::from(&root);
 
             // The last entry follows if it is the one that was replaced.

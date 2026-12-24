@@ -375,6 +375,26 @@ fn an_update_elsewhere_leaves_the_last_entry() {
     }
 }
 
+/// An update that replaces an entry by itself is accepted, as upstream's,
+/// and is the one commit that leaves the root: the check that a commit
+/// changes the root does not take it for a commit that was lost.
+#[test]
+fn an_update_to_the_same_entry_changes_nothing() {
+    panic_on_glitch();
+    let mut world = World::with_pages(6);
+    for index in [0, 3, 5] {
+        let entry = world.entry(index);
+        let nodes = world.host.proof(index);
+        assert!(
+            update(&mut world.tree, &mut world.platform, entry, entry, &nodes),
+            "entry {index}"
+        );
+        world.assert_agree("after an update to the same entry");
+    }
+    // and the next version of the same page is a commit like any other
+    world.update(3);
+}
+
 /// The last entry is recognized by its address and its counter together.
 #[test]
 fn half_of_the_last_entry_is_not_the_last_entry() {
