@@ -194,11 +194,27 @@ pub struct Request {
 }
 
 impl Request {
+    /// A request to replace `entry` by its next version.
     fn new(state: State, entry: Entry, proof: Vec<Node>) -> Self {
         Self {
             state,
             entry,
             new: entry.next(),
+            proof,
+        }
+    }
+
+    /// A request with one entry, to verify or to insert. The field of the
+    /// second one is zero. With the next version of the entry there, the
+    /// input of a replay holds the entry that the tree has: the setup of
+    /// an image leaves its counter in a register, and the skip of one
+    /// load in the image, before the tree is called, has that one
+    /// verified. A device gets one counter with a page.
+    fn single(state: State, entry: Entry, proof: Vec<Node>) -> Self {
+        Self {
+            state,
+            entry,
+            new: Entry::new(0, 0),
             proof,
         }
     }
@@ -390,20 +406,21 @@ const UPDATE_VICTIMS: [Victim; 3] = victims(["update_plain", "update_protected",
 
 fn verify_scenario() -> Scenario {
     let state = state_of(&PAGES);
-    let honest = |index: usize| Request::new(state, PAGES[index], path(&PAGES, index)).to_input();
+    let honest =
+        |index: usize| Request::single(state, PAGES[index], path(&PAGES, index)).to_input();
     let older = behind(VICTIM);
     let cases = vec![
         case(
             "replay: the page one commit behind, with the proof that was right for it",
-            Request::new(state, older[VICTIM], path(&older, VICTIM)).to_input(),
+            Request::single(state, older[VICTIM], path(&older, VICTIM)).to_input(),
         ),
         case(
             "the page at its counter, one bit flipped in a node of its proof",
-            Request::new(state, PAGES[VICTIM], spoiled(path(&PAGES, VICTIM))).to_input(),
+            Request::single(state, PAGES[VICTIM], spoiled(path(&PAGES, VICTIM))).to_input(),
         ),
         case(
             "a page that is not in the tree, with the proof of the last entry",
-            Request::new(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
+            Request::single(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
         ),
     ];
     Scenario {
@@ -432,23 +449,23 @@ fn insert_scenario() -> Scenario {
         case(
             "rollback: the proof of the last entry in the tree where its neighbour is one \
              commit behind",
-            Request::new(state, NEW_PAGE, path(&rolled_back, LAST)).to_input(),
+            Request::single(state, NEW_PAGE, path(&rolled_back, LAST)).to_input(),
         ),
         case(
             "the proof of another entry than the last one",
-            Request::new(state, NEW_PAGE, path(&PAGES, VICTIM)).to_input(),
+            Request::single(state, NEW_PAGE, path(&PAGES, VICTIM)).to_input(),
         ),
         case(
             "honest: a seventh page, with the proof of the last entry",
-            Request::new(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
+            Request::single(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
         ),
     ];
     let legit = vec![
-        Request::new(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
+        Request::single(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
         // a tree of four pages: one complete subtree
-        Request::new(state_of(&PAGES[..4]), PAGES[4], path(&PAGES[..4], 3)).to_input(),
+        Request::single(state_of(&PAGES[..4]), PAGES[4], path(&PAGES[..4], 3)).to_input(),
         // the first page of an empty tree: no proof is read
-        Request::new(empty, PAGES[0], Vec::new()).to_input(),
+        Request::single(empty, PAGES[0], Vec::new()).to_input(),
     ];
     Scenario {
         title: "first commit of a page (insert)",
