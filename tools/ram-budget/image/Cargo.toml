@@ -18,6 +18,9 @@ debug = ["vanadium-rs/debug", "probe/debug"]
 # The VM has one slot a cache, or eight, where the default is four.
 small = []
 large = []
+# The guest is started in a function of its own, and not in `launch`:
+# what the start returns is not in the stack of the run.
+apart = []
 
 [lints.rust]
 missing_docs = "warn"

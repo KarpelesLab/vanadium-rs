@@ -384,7 +384,9 @@ impl core::error::Error for PagerError {}
 /// returned only once the start has accepted that manifest: its signature
 /// first. Of a manifest that is refused, nothing is returned. The pager
 /// and the VM do not keep it: the embedder that wants to know later which
-/// application runs keeps what it needs of it.
+/// application runs keeps what it needs of it. It is 88 bytes, and is
+/// best not kept whole on the stack of a run: see
+/// [`Vm::start`](crate::vm::Vm::start).
 ///
 /// # Which application
 ///

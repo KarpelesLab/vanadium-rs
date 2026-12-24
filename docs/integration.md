@@ -250,7 +250,10 @@ hash of the application, as the manifest that was accepted gives them:
 `name()`, `version()` and `app_hash()`. The first two are the fields of
 the manifest, whole: upstream's tools write a C string in each, padded
 with zeros. Nothing is returned for a start that is refused, and the VM
-keeps none of it: keep what you need.
+keeps none of it: keep what you need. A `Start` is 88 bytes on the stack
+of whoever holds it: if that is the function that calls `run`, they are
+there for the whole run. The [RAM budget](ram-budget.md#what-a-start-returns)
+measured it, and what a start in a function of its own gives back.
 
 They are what the signer wrote. The VM does not hash the pages of an
 application to compare: it checks the MAC of each page under a key that

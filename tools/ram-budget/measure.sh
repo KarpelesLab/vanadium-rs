@@ -12,8 +12,9 @@
 #   stack   the sections of a bare-metal image with a `static` VM, and
 #           the deepest stack of a run, read in the image (stack.py), for
 #           several optimization levels, with and without the feature
-#           `debug`, and for three sizes of the caches. A summary of one
-#           line an image ends this part;
+#           `debug`, for three sizes of the caches, and with the start
+#           in a function of its own (`apart`). A summary of one line an
+#           image ends this part;
 #   traffic what the example guests of sdk/guests ask of their host, for
 #           several sizes of the caches.
 #
@@ -131,6 +132,9 @@ if [ "$part" = all ] || [ "$part" = stack ]; then
     measure '"s"' large
     measure 3 small
     measure 3 large
+    for level in '"s"' '"z"' 2 3; do
+        measure "$level" apart
+    done
 
     echo
     echo "== summary for $device, bytes"

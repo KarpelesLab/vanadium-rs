@@ -411,6 +411,13 @@ impl<P: Platform, const CODE: usize, const STACK: usize, const DATA: usize>
     /// embedder that needs them later keeps them. [`Start`] shows how to
     /// act for one application only.
     ///
+    /// A [`Start`] is 88 bytes, in the frame of the caller for as long
+    /// as that frame lives. A caller that calls [`run`](Self::run) next
+    /// has them on its stack for the whole run, looked at or not. A
+    /// device that counts its stack starts the guest in a function of its
+    /// own, which takes what it needs of the [`Start`] and returns before
+    /// the run: `docs/ram-budget.md` of the repository has the figures.
+    ///
     /// # Errors
     ///
     /// Those of [`Pager::start`], among them

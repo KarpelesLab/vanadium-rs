@@ -137,6 +137,43 @@ caches.
 - **The caches.** With 1 slot a cache and with 8, the deepest stack is
   2 528 bytes at `"s"` and 2 736 at `3`: 8 bytes more than with 4.
 
+### What a start returns
+
+`Vm::start` returns a `Start`, 88 bytes: where the guest starts, and the
+name, the version and the hash of the application that was started. The
+VM does not keep them, and is the size it was. They are in the frame of
+the caller, for as long as that frame lives.
+
+The table above was made before that, at commit `d935724`, when a start
+returned nothing. In this image the caller is `launch`, which does not
+look at the `Start` and calls `run` next: its frame is 64 bytes larger,
+and they are in use for the whole run. A device gets them back by
+starting the guest in a function of its own that is not inlined, takes
+what it needs of the `Start`, and returns before `run` is called. The
+image does so with its feature `apart`: the last four lines of the
+summary of `measure.sh stack`.
+
+| `opt-level` | Deepest stack, before | With the `Start` | With the start apart |
+|---|---|---|---|
+| `"s"`, `"z"` | 2 520 | 2 584 | 2 504 |
+| `2`, `3` | 2 712 | 2 720 | 2 632 |
+
+| `opt-level` | In use when `exchange` is called, before | With the `Start` | With the start apart |
+|---|---|---|---|
+| `"s"`, `"z"` | 2 360 | 2 424 | 2 344 |
+| `2`, `3` | 2 424 | 2 488 | 2 400 |
+
+"Before" is commit `36cfe9e`, the last one before the change. Its
+figures are not all those of the first table, which other changes had
+moved by then. The feature `debug` changes none of these. With the start
+apart the stack of a run is smaller than it was before the change:
+`launch` no longer holds what the start itself needs.
+
+The start is deeper than it was, and stays far from the deepest path:
+`manifest_verify` is called with 752 to 1 128 bytes in use, where it was
+680 to 888, and `device_seed` and `random` with 880 to 1 248, where it
+was 808 to 1 008.
+
 ### What this figure is, and is not
 
 - It is computed, not measured. No image was run, on a device or in a

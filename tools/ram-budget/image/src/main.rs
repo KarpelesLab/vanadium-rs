@@ -8,7 +8,9 @@
 //!
 //! The image is linked to be read (`measure.sh`), not to be run: it has
 //! no vector table and no memory map, and its platform computes nothing.
-//! `launch` is the example of `src/vm.rs`.
+//! `launch` is the example of `src/vm.rs`. With the feature `apart` it
+//! starts the guest in a function of its own, which is what a device
+//! does to keep what a start returns out of the stack of the run.
 
 #![no_std]
 #![no_main]
@@ -37,11 +39,28 @@ const RELEASED: Sealed = FlowSig::seal(&[STEP_START, STEP_EXIT], 0x5EA1_ED00);
 /// The VM, where a device keeps it.
 static mut VM: Machine = Vm::new(Device { word: 1 });
 
+/// Starts the guest, and says whether the start was accepted. What the
+/// start returns, 88 bytes that say which application it is, is in the
+/// frame of this function, which is gone when the guest runs.
+///
+/// A plain answer, for the control flow of `launch`: the decision is in
+/// `flow`, where the pager recorded it.
+#[cfg(feature = "apart")]
+#[inline(never)]
+fn begin(vm: &mut Machine, signature: &[u8], flow: &mut FlowSig) -> bool {
+    vm.start(signature, flow).is_ok()
+}
+
 /// Starts the guest, runs it to its end and reads the verdict.
 #[inline(never)]
 fn launch(vm: &mut Machine, signature: &[u8]) -> Option<u32> {
     let mut flow = FlowSig::new();
+    #[cfg(not(feature = "apart"))]
     vm.start(signature, &mut flow).ok()?;
+    #[cfg(feature = "apart")]
+    if !begin(vm, signature, &mut flow) {
+        return None;
+    }
     let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
     // The keys are not needed any more.
     vm.reset();
