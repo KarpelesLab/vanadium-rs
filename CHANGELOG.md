@@ -1,0 +1,165 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.0.1](https://github.com/KarpelesLab/vanadium-rs/compare/vanadium-rs-v0.0.0...vanadium-rs-v0.0.1) - 2026-12-24
+
+### Other
+
+- document the targets, the runs and what a CI job needs
+- add seeds of operations that fail halfway, and of three refusals
+- name the corpus and the seeds in the command of each target
+- serve an old page at the current counter, and the page of another address
+- stop following a large tree when a copy of its last entry is updated
+- add a seed where the heap grows over the code
+- lay out the bytes that the packager signs
+- check the tree of the device at sizes that no host holds
+- give the parsers proofs of any number of nodes
+- add the regression tests of what the fuzz targets found
+- add the seeds, and the examples that make and replay them
+- check the page server on any request
+- start the pager on any manifest and signature
+- run the pager and the packager on any layout
+- drive the pager against a dishonest host
+- check the tree of the device against the full tree
+- check the wire format on arbitrary bytes
+- add a library for what the targets share
+- Roadmap, NOTICE, README: guests of the C SDK run, milestone 7 is done
+- say what the helpers of the ELF tests encode
+- serve upstream's C VM a guest that is not in whole pages
+- run the build script of upstream's C VM through sh
+- give the devices of the timeout tests a second
+- serve upstream's C VM the same packages
+- run every guest on the streaming VM of this repository
+- vanadium-host run --timeout, and guests that are not in whole pages
+- give a device a limited time to end
+- lay out an ELF file that is not in whole pages
+- Roadmap, README: the threat model, the guide and the RAM budget are in
+- move the RAM budget measurement next to the other tools
+- add SECURITY.md
+- add the integration guide
+- add the threat model
+- measure the RAM budget against rule 3
+- add the tools that measure the RAM budget
+- give the text of the debug call to the platform
+- serve the nine calls of upstream
+- compare the Keccak-256 calls with upstream's, call after call
+- add the debug and Keccak-256 calls of upstream
+- add vanadium-device, the VM of this crate as a process
+- Roadmap, NOTICE, README: the streaming VM is in
+- say what upstream's verdict is in its own terms
+- run the guests on the streaming VM
+- say how much memory a VM takes
+- run the streaming VM against upstream's C host
+- give the platform back when the VM is done
+- run the streaming VM against the page server
+- test the VM on an honest host and on one that lies
+- the streaming VM as one value
+- vm, flat: one run loop for the two machines
+- Roadmap, NOTICE, upstream check: the packager is in
+- run the guests on upstream's VM, through the host side
+- package every guest, and have a device read it back
+- use the loader of the host crate
+- add the command-line tool, vanadium-host
+- build and start upstream's programs from the library
+- serve a device that is a process of its own
+- test the loader on whole files, cut and changed
+- load an ELF file, and make the specification of its application
+- Roadmap and NOTICE: the fault-injection campaign is in
+- record the baselines again, on the current sources
+- document the campaign and what it measured
+- record the baselines of the Merkle tree
+- replay one fault in a trace
+- check the structure of the generated code
+- fault the three operations of the Merkle tree
+- add the firmware images of the Merkle tree
+- copy the runner and the firmware support of glitchshield's campaign
+- Add an empty module for the streaming VM: vm
+- Roadmap, NOTICE, README: the perimeter is in; one glitch handler for the tests
+- test the decision of the mapper on its own
+- halt, ecall, flat: register one glitch handler, once, in the tests
+- scan and reverse without a function of core that can panic
+- contain random guests, as a plain model and as upstream do
+- leave what upstream's C harness leaves, on 247 programs
+- a machine on sections of host memory, behind a hardened mapper
+- a result is the whole of a0
+- dispatch the system calls of a machine, and serve five of them
+- latch how a run ended, and judge it once
+- Roadmap and NOTICE: the paged memory is in
+- compare with upstream's C byte for byte
+- test that no reply of the host panics or reaches a cache slot
+- test the guest I/O on the transport
+- test every refusal, and that it leaves the pager as it was
+- test an honest session against a model of guest memory
+- serve guest memory from pages that the host keeps
+- keep a page cache sorted, and confirm what a search returns
+- derive the keys of a session, and wipe them
+- let the tests of the crate use the reference tree and compare a state
+- CI, roadmap and NOTICE: the guest SDK is in
+- say why exporting main from the entry macro is sound
+- say why the echo guest stays off the streaming comparison
+- forbid unsafe code in the hello guest
+- run the guests on upstream's streaming VM too
+- compare the runner with upstream's test VM
+- test the example guests on the interpreter
+- run a guest on the interpreter, over flat memory
+- compute Keccak-256 in the runner, over the context of the guest
+- start the runner of the guests with a loader of ELF files
+- add one guest per way of stopping
+- port the allocation application
+- document the crate
+- add example guests: hello, echo, keccak and debug
+- send the panic message to the host, behind a feature
+- hash with Keccak-256 over the three calls
+- wrap the debug, send, receive and demonstration calls
+- add the guest SDK, with its entry point and its linker script
+- Check the port against upstream's C code in one script, and in CI
+- Give the error types Display and Error
+- Roadmap and NOTICE: the host side is in
+- say where the answers that the server does not give are kept
+- give the page server requests of any shape
+- record a session with two pages at one address
+- say how the crate is compared with upstream
+- run upstream's C VM against the page server
+- replay sessions of upstream's host into the page server
+- check the packager against upstream's packages
+- add test data computed by upstream's C code
+- add the programs that run upstream's C code
+- add the page server and its tamper hook
+- test the tree against the trusted state of the device
+- build and sign an application package
+- add the full Merkle tree
+- add the software platform and the test keystore
+- say what is ported
+- Add an empty module for the paged memory: pager
+- Add empty modules for the perimeter: ecall, flat, halt
+- Roadmap and NOTICE: the interpreter is in
+- start the tool sources with the header of the sources
+- decode and execute
+- compare the interpreter with upstream's, case by case
+- an oracle from upstream's cpu.c
+- run the rv32ui, rv32um and rv32uc suites
+- build the riscv-tests suites for this machine
+- test the interpreter on a flat memory, and that no input panics
+- port the RV32IMC interpreter
+- add the host crate, empty; roadmap and NOTICE for the Merkle tree
+- test against the answers and roots of upstream's C code
+- run upstream's C code to make test vectors
+- test the trusted state against the reference tree
+- add a host-side reference tree for the tests
+- update an entry
+- insert an entry
+- verify a proof against the trusted root
+- Roadmap and NOTICE: the wire format is in
+- test every parser on arbitrary input
+- test against upstream's C structs
+- parse the responses, and build them on the host side
+- build the requests, and parse them on the host side
+- add the sizes, the error type and the manifest
+- generate reference bytes from upstream's C structs
+- Lay down the shared interfaces: platform trait, proof types, test platform
