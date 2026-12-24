@@ -754,4 +754,29 @@ fn run_serves_upstreams_vm() {
     ]);
     assert_eq!(text(&output.stdout), "Exit 7\n");
     assert_eq!(output.status.code(), Some(0));
+
+    // The guest that is not laid out in pages: upstream's VM is served
+    // the pages that the packager made of it, sends what the VM of this
+    // repository sends, and asks for the same pages.
+    let path = write("upstream", "pages.elf", &PageGuest::file());
+    let output = tool(&[
+        OsStr::new("run"),
+        path.as_os_str(),
+        OsStr::new("--"),
+        vm.as_os_str(),
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "Send 8 \n{}\nExit {}\n",
+            hex(&PageGuest::SENT),
+            PageGuest::EXIT_CODE
+        )
+    );
+    assert_eq!(
+        errors,
+        "vanadium-host: verdict 84, 4 page requests, 2 page commits\n"
+    );
 }
