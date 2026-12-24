@@ -197,13 +197,16 @@ pub fn get_u32(file: &[u8], at: usize) -> u32 {
 /// `p_type` of the stack flags that the GNU linker writes: not loaded.
 pub const PT_GNU_STACK: u32 = 0x6474_e551;
 
-/// A loadable segment, as a test writes it: where it is loaded, its
-/// bytes in the file, its size in memory and its flags.
+/// A loadable segment, as a test writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loaded {
+    /// Where it is loaded.
     pub addr: u32,
+    /// Its bytes in the file.
     pub bytes: Vec<u8>,
+    /// Its size in memory.
     pub mem_size: u32,
+    /// Its flags.
     pub flags: u32,
 }
 
@@ -283,10 +286,11 @@ pub mod asm {
     pub const A6: u32 = 16;
 
     /// The number of the system call that exits, and of the one that
-    /// sends.
+    /// sends: what a guest puts in `t0`.
     pub const CALL_EXIT: i32 = 2;
     pub const CALL_SEND: i32 = 20;
 
+    /// `ecall`
     pub const ECALL: u32 = 0x0000_0073;
 
     /// An instruction of the I format. The immediate is 12 bits, signed.
@@ -302,30 +306,37 @@ pub mod asm {
         (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 0x1f) << 7 | 0x23
     }
 
+    /// `addi rd, rs1, imm`
     pub fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
         i(imm, rs1, 0, rd, 0x13)
     }
 
+    /// `li rd, imm`, for an immediate of 12 bits.
     pub fn li(rd: u32, imm: i32) -> u32 {
         addi(rd, ZERO, imm)
     }
 
+    /// `lw rd, imm(rs1)`
     pub fn lw(rd: u32, rs1: u32, imm: i32) -> u32 {
         i(imm, rs1, 2, rd, 0x03)
     }
 
+    /// `lbu rd, imm(rs1)`
     pub fn lbu(rd: u32, rs1: u32, imm: i32) -> u32 {
         i(imm, rs1, 4, rd, 0x03)
     }
 
+    /// `sw rs2, imm(rs1)`
     pub fn sw(rs2: u32, rs1: u32, imm: i32) -> u32 {
         s(imm, rs2, rs1, 2)
     }
 
+    /// `sb rs2, imm(rs1)`
     pub fn sb(rs2: u32, rs1: u32, imm: i32) -> u32 {
         s(imm, rs2, rs1, 0)
     }
 
+    /// `add rd, rs1, rs2`
     pub fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
         rs2 << 20 | rs1 << 15 | rd << 7 | 0x33
     }
