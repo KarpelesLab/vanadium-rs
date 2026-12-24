@@ -301,7 +301,7 @@ Three things came out of this:
 ### The two targets on the whole machine
 
 `vm` and `vm_host` were added later, and checked the same way against
-twenty defects of `src/vm.rs`, `src/vm/run.rs`, `src/ecall.rs`,
+twenty defects of `src/vm.rs`, `src/run.rs` (then `src/vm/run.rs`), `src/ecall.rs`,
 `src/ecall/keccak.rs`, `src/ecall/demo.rs`, `src/halt.rs`, `src/pager.rs`
 and `src/flat.rs`, each alone and none kept. A run from nothing had 90
 seconds and a run from the seeds 40.
@@ -496,7 +496,7 @@ What the seeds and the corpora of `vm` and `vm_host` reach, at commit
 | File | Functions | Regions | Lines |
 |---|---|---|---|
 | `src/vm.rs` | 29 of 34 | 181 of 197 | 158 of 174 |
-| `src/vm/run.rs` | 1 of 1 | 30 of 30 | 26 of 26 |
+| `src/vm/run.rs`, now `src/run.rs` | 1 of 1 | 30 of 30 | 26 of 26 |
 | `src/halt.rs` | 13 of 14 | 83 of 87 | 78 of 82 |
 | `src/ecall.rs` | 8 of 13 | 73 of 93 | 64 of 83 |
 | `src/ecall/debug.rs` | 3 of 3 | 25 of 27 | 17 of 18 |

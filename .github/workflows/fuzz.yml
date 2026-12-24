@@ -1,7 +1,7 @@
 name: Fuzz
 
 # A minute of each fuzz target, from its seeds: once a week, and on
-# request. Not on every push: it is eight minutes of a runner, and what a
+# request. Not on every push: it is ten minutes of a runner, and what a
 # push must not break is checked by the seeds in ci.yml.
 on:
   workflow_dispatch:
@@ -51,6 +51,8 @@ jobs:
           merkle 1024
           page_server 1300
           cpu 4096
+          vm 964
+          vm_host 982
           EOF
 
       # The input that failed is there.

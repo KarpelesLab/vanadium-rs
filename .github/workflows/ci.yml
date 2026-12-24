@@ -176,7 +176,7 @@ jobs:
       # long runs reach. The fuzzer itself runs in fuzz.yml.
       - name: Replay the seeds
         run: |
-          for target in pager_host pager_start pager_layout packager wire merkle page_server; do
+          for target in pager_host pager_start pager_layout packager wire merkle page_server vm vm_host; do
             cargo run --release --manifest-path fuzz/Cargo.toml --example replay -- \
               $target fuzz/seeds/$target
           done

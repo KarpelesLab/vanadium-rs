@@ -91,7 +91,7 @@ use crate::lengths::{AnyLength, Claim};
 use crate::memory::{Layout, page_of};
 use crate::model::{Event, FlatView, Model};
 use crate::tamper::Reply;
-use crate::{decided, flow_after, same_flow};
+use crate::{decided, flow_after, said, same_flow};
 
 /// Most instructions that a guest executes in a run.
 pub const STEPS: u32 = 1200;
@@ -267,6 +267,7 @@ impl Host {
             Request::Exit { code } => self.events.push(Event::Exit(code)),
             Request::Fatal => self.events.push(Event::Fatal),
             Request::RequestManifest => {}
+            _ => unreachable!("a request that the model does not know"),
         }
 
         let class = self.class(kind);
@@ -402,7 +403,10 @@ impl<const C: usize, const S: usize, const D: usize> Device<C, S, D> {
         let signature = *self.vm.platform().software().transport().signature();
         let before = self.host.borrow().exchanges;
         let mut flow = FlowSig::new();
-        let result = self.vm.start(&signature, &mut flow);
+        // What an accepted start says is checked below; the rest is on
+        // whether it was accepted.
+        let told = self.vm.start(&signature, &mut flow).map(said);
+        let result = told.map(|_| ());
         let asked = self.host.borrow().exchanges - before;
         let accepted = flow_after(&[(STEP_START, true)]);
         assert_eq!(same_flow(&flow, &accepted), result.is_ok(), "the flow");
@@ -443,6 +447,16 @@ impl<const C: usize, const S: usize, const D: usize> Device<C, S, D> {
         cpu.pc = manifest.pc;
         cpu.regs[reg::SP] = crate::memory::initial_sp(manifest);
         assert_eq!(self.vm.cpu(), &cpu, "the processor at the start");
+        // The start says which application it accepted: the one of the
+        // manifest, and where the processor is.
+        let expected = (
+            cpu.pc,
+            cpu.regs[reg::SP],
+            manifest.name,
+            manifest.version,
+            manifest.app_hash,
+        );
+        assert_eq!(told, Ok(expected), "what the start says");
         Ok(())
     }
 
@@ -453,7 +467,7 @@ impl<const C: usize, const S: usize, const D: usize> Device<C, S, D> {
         let before = self.outcome;
         let exchanges = self.host.borrow().exchanges;
         let cpu = self.vm.cpu().clone();
-        let verdict = self.vm.run(&Syscall::UPSTREAM, budget, &mut self.flow);
+        let verdict = self.vm.run(Syscall::UPSTREAM, budget, &mut self.flow);
         let outcome = verdict.outcome();
 
         // The hardened answers say what the plain reading says.
@@ -719,7 +733,7 @@ fn flat_agrees(guest: &Guest, steps: u32) {
         heap: Section::new(FlatView::HEAP, &mut [][..]),
     };
     let table = Syscall::UPSTREAM;
-    let mut flat = Flat::new(sections, &input, &mut output, &table);
+    let mut flat = Flat::new(sections, &input, &mut output, table);
     flat.collect_debug(&mut text);
     let (pc, sp) = guest.start();
     let mut cpu = Cpu::new();
