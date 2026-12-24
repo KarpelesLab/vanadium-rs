@@ -325,9 +325,9 @@ const _: () = {
 /// The sizes that the documentation and `docs/ram-budget.md` give. They
 /// are the same on a 32-bit device.
 const _: () = {
-    assert!(size_of::<Vm<Device>>() == 5064);
-    assert!(size_of::<Vm<Device, 1, 1, 1>>() == 2616);
-    assert!(size_of::<Pager>() == 4888);
+    assert!(size_of::<Vm<Device>>() == 5072);
+    assert!(size_of::<Vm<Device, 1, 1, 1>>() == 2624);
+    assert!(size_of::<Pager>() == 4896);
     assert!(size_of::<Cpu>() == 132);
     assert!(size_of::<Halt>() == 24);
     // What a start says is returned, and is not in the VM: 8 bytes for

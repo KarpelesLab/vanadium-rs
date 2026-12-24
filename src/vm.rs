@@ -200,15 +200,15 @@
 //!
 //! # Memory
 //!
-//! A `Vm` with 4 slots in each cache is 5064 bytes beside its platform,
-//! on a device as on a 64-bit host: the pager (4888), the processor
+//! A `Vm` with 4 slots in each cache is 5072 bytes beside its platform,
+//! on a device as on a 64-bit host: the pager (4896), the processor
 //! (132), the halt state (24) and what the machine adds, 9 bytes and
-//! their padding. With one slot in each cache it is 2616 bytes.
+//! their padding. With one slot in each cache it is 2624 bytes.
 //!
 //! A VM that is made at run time is made on the stack and moved, which
 //! costs more than its size once. [`Vm::new`] is `const`: a `static` is
 //! made where it stays. Its value is not all zeros, so that such a
-//! `static` is in `.data` and not in `.bss`: the 5064 bytes are in RAM,
+//! `static` is in `.data` and not in `.bss`: the 5072 bytes are in RAM,
 //! and their initial value is in the flash of the image as well, where
 //! the startup code copies it from.
 //!

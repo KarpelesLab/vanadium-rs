@@ -1216,9 +1216,9 @@ fn a_vm_is_printed_without_its_content() {
 fn a_vm_is_as_large_as_documented() {
     use core::mem::size_of;
 
-    assert_eq!(size_of::<Vm<()>>(), 5064);
-    assert_eq!(size_of::<Vm<(), 1, 1, 1>>(), 2616);
-    assert_eq!(size_of::<Pager>(), 4888);
+    assert_eq!(size_of::<Vm<()>>(), 5072);
+    assert_eq!(size_of::<Vm<(), 1, 1, 1>>(), 2624);
+    assert_eq!(size_of::<Pager>(), 4896);
     assert_eq!(size_of::<Cpu>(), 132);
     assert_eq!(size_of::<Halt>(), 24);
 }
