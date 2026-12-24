@@ -23,6 +23,12 @@ pub enum Role {
     /// Written with the library. Gated (per-image baseline lines) and
     /// its successful faults are listed.
     Protected,
+    /// Written with the library, behind a caller that its documentation
+    /// advises against: the command word of the action is in the code.
+    /// It shows what the caller of the gated image is worth. Its
+    /// successful faults are listed and its structure is checked; its
+    /// counts and its cost are not gated.
+    Unsealed,
 }
 
 /// One firmware image (`../firmware/src/bin/<name>.rs`).

@@ -11,6 +11,8 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "weakened")]
+use glitchshield::GsBool;
 use glitchshield::{FlowSig, Reason, Sealed, gs_if, set_glitch_handler};
 use vanadium_campaign_firmware::abi::ACT_ACCEPT;
 use vanadium_campaign_firmware::platform::Soft;
@@ -33,6 +35,15 @@ fn on_glitch(reason: Reason) {
 fn page_request(tree: &MerkleTree, platform: &mut Soft, request: &Request) {
     let mut flow = FlowSig::new();
     let answer = tree.verify_proof(platform, request.entry, request.proof, &mut flow);
+    // The sanity check of the gate, never built otherwise: the answer is
+    // taken as a `bool` here, and what follows decides on it again.
+    #[cfg(feature = "weakened")]
+    let answer = {
+        let current = answer.to_raw() == GsBool::TRUE.to_raw();
+        flow = FlowSig::new();
+        flow.grant(STEP_VERIFY, GsBool::from_bool(current));
+        GsBool::from_bool(current)
+    };
     gs_if!((answer) {
         accept_with(flow.unseal(ACCEPT));
     } else {

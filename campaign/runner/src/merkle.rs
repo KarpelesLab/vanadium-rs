@@ -379,7 +379,7 @@ fn state_before(input: &Input) -> Option<State> {
 const fn victims(names: [&'static str; 3]) -> [Victim; 3] {
     [
         victim(names[0], Role::Unprotected),
-        victim(names[1], Role::Protected),
+        victim(names[1], Role::Unsealed),
         victim(names[2], Role::Protected),
     ]
 }

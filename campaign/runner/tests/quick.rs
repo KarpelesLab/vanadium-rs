@@ -106,12 +106,12 @@ fn cost_gate_fails_on_a_regression() {
     // 10 % fewer instructions recorded for one image in one configuration
     let line = recorded
         .lines()
-        .find(|line| line.starts_with("verify_protected s insns = "))
-        .expect("a line for verify_protected s insns");
+        .find(|line| line.starts_with("verify_sealed s insns = "))
+        .expect("a line for verify_sealed s insns");
     let value: u64 = line.rsplit(' ').next().unwrap().parse().unwrap();
     let cheaper = recorded.replace(
         line,
-        &format!("verify_protected s insns = {}", value - value / 10),
+        &format!("verify_sealed s insns = {}", value - value / 10),
     );
     let path = dir.join("cost-baseline-cheaper.txt");
     std::fs::write(&path, cheaper).unwrap();
@@ -123,7 +123,7 @@ fn cost_gate_fails_on_a_regression() {
     // a recorded cost that is higher is an improvement: a notice, no failure
     let dearer = recorded.replace(
         line,
-        &format!("verify_protected s insns = {}", value + value / 10),
+        &format!("verify_sealed s insns = {}", value + value / 10),
     );
     let path = dir.join("cost-baseline-dearer.txt");
     std::fs::write(&path, dearer).unwrap();
@@ -168,7 +168,7 @@ fn gate_fails_on_a_weakened_image() {
     let failed: Vec<&str> = stdout.lines().filter(|l| l.ends_with("   FAIL")).collect();
     assert!(!failed.is_empty(), "{stdout}");
     assert!(
-        failed.iter().all(|l| l.contains("verify_protected ")),
+        failed.iter().all(|l| l.contains("verify_sealed ")),
         "only the weakened image fails: {failed:?}"
     );
 }

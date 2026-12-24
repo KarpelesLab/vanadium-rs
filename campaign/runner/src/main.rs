@@ -112,7 +112,7 @@ USAGE: vanadium-campaign --target-dir DIR [OPTIONS]
   --firmware-dir DIR    firmware crate [default: next to the runner]
   --firmware-features LIST
                         cargo features of the firmware, comma separated.
-                        weakened: the caller of verify_protected takes the
+                        weakened: the caller of verify_sealed takes the
                         answer of the tree as a bool, to check that the gate
                         sees it
   --keep-images DIR     copy the ELF file of every image to
@@ -667,7 +667,7 @@ fn find_layout(
     }
     let encoding = match role {
         Role::Unprotected => Encoding::Plain,
-        Role::Protected => Encoding::Hardened,
+        Role::Protected | Role::Unsealed => Encoding::Hardened,
     };
     Layout::find(&image.objects, &machine.ram, &state, encoding)
         .map(Some)
@@ -1775,7 +1775,11 @@ fn run_campaign_arch(arch: Arch, options: &Options) -> (u8, Vec<ConfigResult>) {
     }
     // The structural checks have no baseline.
     for result in &results {
-        for victim in result.victims.iter().filter(|v| v.role == Role::Protected) {
+        for victim in result
+            .victims
+            .iter()
+            .filter(|v| v.role != Role::Unprotected)
+        {
             for wrong in &victim.structure {
                 failed = true;
                 println!(

@@ -33,7 +33,7 @@ glitchshield = "0.2"
 purecrypto = { version = "0.10", default-features = false, features = ["hash"] }
 
 [features]
-# The sanity check of the gate: the caller in `verify_protected` takes the
+# The sanity check of the gate: the caller in `verify_sealed` takes the
 # answer of the tree as a `bool` and decides on one branch. The campaign
 # must see it (see the README, "Is the gate alive?"). Never set otherwise.
 weakened = []
