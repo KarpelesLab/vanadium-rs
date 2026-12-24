@@ -68,7 +68,8 @@
 //!   place before it is stored, and the answer of a commit is its
 //!   decision *and* the comparison of the stored root with the new one: a
 //!   commit that is accepted and is not in the root is the old version of
-//!   a page that verifies again (S3).
+//!   a page that verifies again (S3). For the same reason an update whose
+//!   two entries are the same is refused.
 //! * Each operation records its answer in the [`FlowSig`] of its caller,
 //!   see below.
 //!
@@ -385,14 +386,16 @@ impl MerkleTree {
     /// # What `TRUE` has established
     ///
     /// `proof` proves `old` against the root, as in
-    /// [`verify_proof`](Self::verify_proof): `old` was a leaf. The root is
-    /// now what the same nodes give with the leaf hash of `new`, which is
-    /// the root of the tree where that leaf is `new` and no other leaf
-    /// has changed: `old` no longer verifies, unless it is in the tree
-    /// twice. If `old` was the last entry, the last entry is now `new`.
-    /// The size is the same.
+    /// [`verify_proof`](Self::verify_proof): `old` was a leaf. `new` is
+    /// another entry. The root is now what the same nodes give with the
+    /// leaf hash of `new`, which is the root of the tree where that leaf
+    /// is `new` and no other leaf has changed: `old` no longer verifies,
+    /// unless it is in the tree twice. If `old` was the last entry, the
+    /// last entry is now `new`. The size is the same.
     ///
-    /// With `FALSE`, the state is unchanged.
+    /// With `FALSE`, the state is unchanged. An update whose `new` is
+    /// `old` is refused: it would commit nothing, and it is what a commit
+    /// becomes when a fault loses the increment of its counter.
     ///
     /// # Flow
     ///
@@ -409,24 +412,25 @@ impl MerkleTree {
     ) -> GsBool {
         // Whether the two entries are the same, from the entries as they
         // come in: they are plain values, which the steps below keep in
-        // registers and on the stack across every hash.
+        // registers and on the stack across every hash. A commit
+        // changes the entry, and one that does not is refused (S3).
         let same = SecU32::from(old.addr).eq(new.addr) & SecU32::from(old.counter).eq(new.counter);
 
         // 1. The proof must be a proof of the old entry: the host's tree
         //    did hold this address at this counter.
         let ok = self.verify_proof(platform, old, proof, flow);
-        let done = self.replace(platform, ok, same, old, new, proof);
+        let done = self.replace(platform, ok & !same, old, new, proof);
         flow.grant(STEP_UPDATE, done);
         done
     }
 
     /// The second half of [`update`](Self::update), when `ok` says that
-    /// `proof` proves `old`: the commit, and whether it is made.
+    /// `proof` proves `old` and that `new` is another entry: the commit,
+    /// and whether it is made.
     fn replace<P: Platform>(
         &mut self,
         platform: &mut P,
         ok: GsBool,
-        same: GsBool,
         old: Entry,
         new: Entry,
         proof: Proof<'_>,
@@ -439,9 +443,9 @@ impl MerkleTree {
             // `old` are still where the same steps have just left them,
             // and so is `old`: a copy or a hash that a fault loses here,
             // or a register that comes back from a call with the other
-            // entry, gives the root that is there already (S3). `same`
-            // was decided before any of that.
-            (self.root.eq_bytes(&root) & !same).assert_false();
+            // entry, gives the root that is there already (S3). That the
+            // entries differ was decided before any of that.
+            self.root.eq_bytes(&root).assert_false();
             self.root = SecBytes::from(&root);
 
             // The last entry follows if it is the one that was replaced.

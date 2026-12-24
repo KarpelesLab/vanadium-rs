@@ -375,21 +375,17 @@ fn an_update_elsewhere_leaves_the_last_entry() {
     }
 }
 
-/// An update that replaces an entry by itself is accepted, as upstream's,
-/// and is the one commit that leaves the root: the check that a commit
-/// changes the root does not take it for a commit that was lost.
+/// An update that replaces an entry by itself commits nothing, and is
+/// refused: it is what a commit becomes when a fault loses the increment
+/// of its counter.
 #[test]
-fn an_update_to_the_same_entry_changes_nothing() {
+fn an_update_to_the_same_entry_is_refused() {
     panic_on_glitch();
     let mut world = World::with_pages(6);
     for index in [0, 3, 5] {
         let entry = world.entry(index);
         let nodes = world.host.proof(index);
-        assert!(
-            update(&mut world.tree, &mut world.platform, entry, entry, &nodes),
-            "entry {index}"
-        );
-        world.assert_agree("after an update to the same entry");
+        world.refuses_update(entry, entry, &nodes, "an update to the same entry");
     }
     // and the next version of the same page is a commit like any other
     world.update(3);
