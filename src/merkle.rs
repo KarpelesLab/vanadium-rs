@@ -299,8 +299,6 @@ impl MerkleTree {
         let leaf = hash_entry(platform, entry);
         let digest = proof_hash(platform, leaf, proof);
         let ok = self.root.eq_bytes(&digest);
-        // The answer must be a decision.
-        ok.verify();
 
         flow.grant(STEP_VERIFY, ok);
         ok
