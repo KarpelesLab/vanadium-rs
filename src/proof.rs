@@ -10,6 +10,8 @@
 //! the tree consumes. They are the port of `struct entry_s` and
 //! `struct proof_s` of upstream's `vm/src/merkle.h`.
 
+use core::fmt;
+
 use crate::platform::SHA256_SIZE;
 
 /// One leaf of the anti-replay tree: the address of a writeable page and
@@ -82,8 +84,8 @@ pub struct ProofNode<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidProof;
 
-impl core::fmt::Display for InvalidProof {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for InvalidProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the proof is not well formed")
     }
 }
@@ -96,10 +98,14 @@ impl core::error::Error for InvalidProof {}
 /// A `Proof` borrows the bytes of the reply it was parsed from. Being
 /// well formed says nothing about being valid: that is
 /// [`merkle`](crate::merkle)'s decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Proof<'a> {
-    /// At most `MAX_PROOF_NODES` nodes.
-    nodes: &'a [[u8; PROOF_NODE_SIZE]],
+    /// The nodes as they are on the wire, one after the other: a whole
+    /// number of them, and at most `MAX_PROOF_NODES`.
+    ///
+    /// Kept as bytes, and cut into nodes when they are read: each cut is a
+    /// check that can fail, which leaves the compiler nothing to prove.
+    nodes: &'a [u8],
 }
 
 impl<'a> Proof<'a> {
@@ -119,16 +125,19 @@ impl<'a> Proof<'a> {
 
     /// A proof from its nodes alone, without the count byte.
     pub fn new(nodes: &'a [u8]) -> Result<Self, InvalidProof> {
-        let (nodes, rest) = nodes.as_chunks::<PROOF_NODE_SIZE>();
-        if !rest.is_empty() || nodes.len() > MAX_PROOF_NODES {
+        let proof = Self { nodes };
+        // The bytes after the last whole node: there must be none. The
+        // divisor is a constant, which the compiler knows not to be zero.
+        let rest = nodes.len() % PROOF_NODE_SIZE;
+        if rest != 0 || proof.len() > MAX_PROOF_NODES {
             return Err(InvalidProof);
         }
-        Ok(Self { nodes })
+        Ok(proof)
     }
 
     /// Number of nodes.
     pub const fn len(&self) -> usize {
-        self.nodes.len()
+        self.nodes.len() / PROOF_NODE_SIZE
     }
 
     /// Whether the proof has no node.
@@ -138,31 +147,87 @@ impl<'a> Proof<'a> {
 
     /// The node at `index`, counted from the leaf.
     pub fn get(&self, index: usize) -> Option<ProofNode<'a>> {
-        self.iter().nth(index)
+        let start = index.checked_mul(PROOF_NODE_SIZE)?;
+        let (node, _) = first_node(self.nodes.get(start..)?)?;
+        Some(node)
     }
 
     /// The nodes, from the leaf up to the root.
     pub fn iter(&self) -> impl Iterator<Item = ProofNode<'a>> + use<'a> {
-        self.nodes.iter().filter_map(|node| {
-            let (&side, digest) = node.split_first()?;
-            Some(ProofNode {
-                // As upstream: 'L' is left, any other byte is right.
-                side: if side == b'L' {
-                    Side::Left
-                } else {
-                    Side::Right
-                },
-                digest: digest.try_into().ok()?,
-            })
-        })
+        Nodes { rest: self.nodes }
     }
 
     /// Splits the proof in two: its first `mid` nodes, and the rest.
     ///
     /// `None` if the proof has fewer than `mid` nodes.
     pub fn split_at(&self, mid: usize) -> Option<(Self, Self)> {
-        let (low, high) = self.nodes.split_at_checked(mid)?;
+        let mid = mid.checked_mul(PROOF_NODE_SIZE)?;
+        let (low, high) = (self.nodes.get(..mid)?, self.nodes.get(mid..)?);
         Some((Self { nodes: low }, Self { nodes: high }))
+    }
+}
+
+/// Shows the nodes as arrays of [`PROOF_NODE_SIZE`] bytes.
+impl fmt::Debug for Proof<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// The bytes of the nodes, shown node by node.
+        struct Raw<'a>(&'a [u8]);
+
+        impl fmt::Debug for Raw<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut list = f.debug_list();
+                let mut rest = self.0;
+                while let Some(node) = rest.first_chunk::<PROOF_NODE_SIZE>() {
+                    list.entry(node);
+                    rest = rest.get(PROOF_NODE_SIZE..).unwrap_or_default();
+                }
+                list.finish()
+            }
+        }
+
+        f.debug_struct("Proof")
+            .field("nodes", &Raw(self.nodes))
+            .finish()
+    }
+}
+
+/// The node at the start of `bytes`, and the bytes after it. `None` if
+/// `bytes` is shorter than a node.
+fn first_node(bytes: &[u8]) -> Option<(ProofNode<'_>, &[u8])> {
+    let (&side, after) = bytes.split_first()?;
+    let digest = after.first_chunk()?;
+    let rest = after.get(SHA256_SIZE..)?;
+    let node = ProofNode {
+        // As upstream: 'L' is left, any other byte is right.
+        side: if side == b'L' {
+            Side::Left
+        } else {
+            Side::Right
+        },
+        digest,
+    };
+    Some((node, rest))
+}
+
+/// The nodes of a proof, from the leaf up to the root: what
+/// [`Proof::iter`] returns.
+struct Nodes<'a> {
+    /// The nodes that are not read yet.
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for Nodes<'a> {
+    type Item = ProofNode<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (node, rest) = first_node(self.rest)?;
+        self.rest = rest;
+        Some(node)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.rest.len() / PROOF_NODE_SIZE;
+        (left, Some(left))
     }
 }
 
@@ -251,5 +316,36 @@ mod tests {
         assert!(proof.split_at(4).is_none());
         assert!(proof.split_at(usize::MAX).is_none());
         assert!(Proof::EMPTY.is_empty());
+    }
+
+    #[test]
+    fn the_iterator_knows_how_many_nodes_are_left() {
+        let bytes = framed(3, 3);
+        let proof = Proof::parse(&bytes).unwrap();
+        let mut nodes = proof.iter();
+        assert_eq!(nodes.size_hint(), (3, Some(3)));
+        nodes.next();
+        assert_eq!(nodes.size_hint(), (2, Some(2)));
+        assert_eq!(nodes.count(), 2);
+        assert_eq!(Proof::EMPTY.iter().size_hint(), (0, Some(0)));
+    }
+
+    #[test]
+    fn debug_shows_the_nodes_one_by_one() {
+        let bytes = framed(2, 2);
+        let proof = Proof::parse(&bytes).unwrap();
+        let (nodes, _) = bytes[1..].as_chunks::<PROOF_NODE_SIZE>();
+        assert_eq!(
+            std::format!("{proof:?}"),
+            std::format!("Proof {{ nodes: {nodes:?} }}")
+        );
+        assert_eq!(
+            std::format!("{proof:#?}"),
+            std::format!(
+                "Proof {{\n    nodes: {},\n}}",
+                std::format!("{nodes:#?}").replace('\n', "\n    ")
+            )
+        );
+        assert_eq!(std::format!("{:?}", Proof::EMPTY), "Proof { nodes: [] }");
     }
 }
