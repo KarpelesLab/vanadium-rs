@@ -492,8 +492,15 @@ impl MerkleTree {
     /// copies disagree, or a size and a last entry that are not those of
     /// the sum.
     fn verify_integrity(&self) {
-        let sum = sum_of(self.size.get(), self.last_entry());
-        self.sum.eq(sum).assert_true();
+        // On the two halves of each word, which no step decodes: a half
+        // that is wrong alone makes the two sides of the comparison
+        // disagree, and no plain copy of the last entry is left behind,
+        // where a fault in a later hash could find it.
+        let mut sum = self.size.clone();
+        sum ^= &self.last_addr;
+        sum ^= &self.last_counter;
+        sum ^= SUM_SEED;
+        self.sum.eq(&sum).assert_true();
         // The root comes last. `assert_true` returns with `TRUE` where a
         // function returns its value, and this is the end of the
         // functions that write the state: a call that a fault sends to
@@ -515,7 +522,7 @@ impl MerkleTree {
         self.root.eq_bytes(root).assert_true();
         // ...and one that was cut short leaves a root without its check
         // copy. Last, for what `verify_integrity` says of its own end.
-        self.verify_integrity();
+        self.root.verify();
     }
 
     /// Stores a new last entry, and checks that it is stored.
