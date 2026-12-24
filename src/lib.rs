@@ -145,9 +145,7 @@
 //!
 //! # Minimum supported Rust version
 //!
-//! Rust 1.95, edition 2024. The minimum is raised in a release that
-//! changes the minor version (the patch version before 0.1), never
-//! otherwise, and the changelog says so.
+//! Rust 1.95, edition 2024. Before 0.1, any release may raise it.
 
 #![no_std]
 // Every public type can be printed. Those that hold keys or the memory of

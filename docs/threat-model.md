@@ -197,9 +197,14 @@ the next section and of the [evidence](#evidence-and-what-is-missing).
 
 What the verdict does not say:
 
-- **Which application ran**, beyond "the one of the signature". The VM
-  does not hand the manifest to the embedder. If the signature comes from
-  the host, the host chooses among everything that was ever signed.
+- **Which application ran**, beyond "the one of the signature". If the
+  signature comes from the host, the host chooses among everything that
+  was ever signed. `Vm::start` returns the name, the version and the
+  hash of the manifest that it accepted, as plain values: an embedder
+  that acts for one application only compares the hash in the hardened
+  domain and records the answer in the flow signature of the launch,
+  as the documentation of `pager::Start` shows. The verdict itself does
+  not say it.
 - **That the inputs were honest.** The host chooses what the guest
   receives.
 - **That the code N is the one a correct run would give.** The guest

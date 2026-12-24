@@ -23,8 +23,7 @@ sends, and upstream's VM runs against the host of this repository.
 Guests written with the Rust SDK of this repository and with upstream's
 C SDK run on it. What
 is not there yet: the measure of what the hardening is worth under
-injected faults for anything but the Merkle tree, and a review of the
-API.
+injected faults for anything but the Merkle tree.
 
 | Module | What it is | Checked against upstream |
 |---|---|---|
@@ -42,7 +41,8 @@ server; upstream's own VM runs against it), `sdk/` (the guest SDK in
 Rust, with example guests) and `campaign/` (the fault-injection
 campaign).
 
-There is no API stability before 0.1. The plan, milestone by milestone,
+There is no API stability before 0.1; what is meant to hold from then on
+is under "Stability" in the documentation of the crate. The plan, milestone by milestone,
 with what was verified at each, is in
 [ROADMAP.md](https://github.com/KarpelesLab/vanadium-rs/blob/master/ROADMAP.md).
 

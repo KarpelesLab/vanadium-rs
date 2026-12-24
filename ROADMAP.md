@@ -612,7 +612,17 @@ published, and both are gated.
       a run: 7.6 to 7.9 KB together, which leaves a little over 2 KB of
       the budget to the platform. The stack is computed from the frames
       of a linked image for thumbv6m; it is not measured on a device.
-- [ ] Public API review for semver, before the first minor version.
+- [x] Public API review for semver, before the first minor version:
+      what is expected to grow is `#[non_exhaustive]` or behind
+      accessors, the tables are slices, `glitchshield` is re-exported,
+      a start says which application it accepted (name, version and
+      hash of the manifest, returned and not kept), the errors have
+      `Display`, no `Debug` prints a key or guest memory, and
+      `tests/api.rs` pins what the documentation of the crate promises
+      under "Stability": the traits, the auto traits, the sizes, which
+      enums are closed. Left as it is, with the reason in that
+      documentation: the layouts of the protocol keep public fields,
+      and the state of an embedder's system calls is in its platform.
 - [x] Documentation: threat model, integration guide for a new platform,
       what the port does not protect against: `docs/threat-model.md` and
       `docs/integration.md`. The examples of the guide are doctests of
