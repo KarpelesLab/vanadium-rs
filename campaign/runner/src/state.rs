@@ -11,9 +11,14 @@
 //! The crate gives no access to the fields of its state, and their order
 //! in memory is the compiler's choice. So the place of each field is
 //! found, once per image, in a fault-free run that leaves a known state:
-//! the encoding of each of its four values must be in the object exactly
+//! the encoding of each of its values must be in the object exactly
 //! once. The encodings are those of `glitchshield` 0.2; if one changes,
 //! the search fails and the campaign stops.
+//!
+//! The state of the crate has a fifth word, the sum of the size and of
+//! the last entry, which every operation checks before anything else: a
+//! state whose sum is not the one of its words is no more a state than
+//! one with a broken pair. The plain twin has no such word.
 
 use crate::abi::RAM_BASE;
 use crate::elf::Symbol;
@@ -21,6 +26,15 @@ use crate::merkle::{Digest, Entry, State};
 
 /// What `SecBytes` adds to a byte to make its check copy.
 const TWEAK: u8 = 0x5B;
+
+/// What the sum of the state of the crate starts from
+/// (`vanadium_rs::merkle`, `SUM_SEED`).
+const SUM_SEED: u32 = 0x7707_E3E5;
+
+/// The sum that the crate keeps with `state`.
+fn sum_of(state: &State) -> u32 {
+    SUM_SEED ^ state.size ^ state.last.addr ^ state.last.counter
+}
 
 /// How an image stores the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +84,8 @@ pub struct Layout {
     size: usize,
     addr: usize,
     counter: usize,
+    /// The sum of the three words above; the plain state has none.
+    sum: Option<usize>,
 }
 
 impl Layout {
@@ -129,27 +145,47 @@ impl Layout {
             4,
             &[root, size, addr],
         )?;
+        let sum = match encoding {
+            Encoding::Plain => None,
+            Encoding::Hardened => Some(
+                place(
+                    "sum of the size and of the last entry",
+                    encoding.word(sum_of(state)),
+                    4,
+                    &[root, size, addr, counter],
+                )?
+                .0,
+            ),
+        };
         Ok(Self {
             encoding,
             root: root.0,
             size: size.0,
             addr: addr.0,
             counter: counter.0,
+            sum,
         })
     }
 
-    /// The state that `ram` holds. `None` if one of its fields is not a
-    /// valid encoding: a protected value whose two copies disagree.
+    /// The state that `ram` holds. `None` if it is not a valid one: a
+    /// protected value whose two copies disagree, or a size and a last
+    /// entry that are not those of the sum.
     pub fn decode(&self, ram: &[u8]) -> Option<State> {
         let encoding = self.encoding;
-        Some(State {
+        let state = State {
             root: encoding.read_digest(ram.get(self.root..)?)?,
             size: encoding.read_word(ram.get(self.size..)?)?,
             last: Entry {
                 addr: encoding.read_word(ram.get(self.addr..)?)?,
                 counter: encoding.read_word(ram.get(self.counter..)?)?,
             },
-        })
+        };
+        if let Some(sum) = self.sum
+            && encoding.read_word(ram.get(sum..)?)? != sum_of(&state)
+        {
+            return None;
+        }
+        Some(state)
     }
 }
 
@@ -163,9 +199,9 @@ pub struct Watch {
 impl Watch {
     /// `ram` holds a valid state that is not the expected one.
     ///
-    /// A state that is not a valid encoding is not counted: every
-    /// operation of the crate starts by reporting it to the glitch
-    /// handler.
+    /// A state that is not valid (a broken pair, a sum that is not the
+    /// one of its words) is not counted: every operation of the crate
+    /// starts by reporting it to the glitch handler.
     pub fn changed(&self, ram: &[u8]) -> bool {
         self.layout
             .decode(ram)
@@ -202,20 +238,27 @@ mod tests {
     }
 
     /// The RAM with the fields of `state` in the order `size`, `counter`,
-    /// `root`, `addr`, from offset 16.
+    /// `root`, `addr`, from offset 16; then the sum, if the encoding has
+    /// one.
     fn ram(state: &State, encoding: Encoding) -> Vec<u8> {
         let mut ram = vec![0; 16];
         ram.extend(encoding.word(state.size));
         ram.extend(encoding.word(state.last.counter));
         ram.extend(encoding.digest(&state.root));
         ram.extend(encoding.word(state.last.addr));
+        if encoding == Encoding::Hardened {
+            ram.extend(encoding.word(sum_of(state)));
+        }
         ram.resize(256, 0);
         ram
     }
 
+    /// Where `ram` puts the sum of a hardened state.
+    const SUM_AT: usize = 16 + 88;
+
     #[test]
     fn the_fields_are_found_and_read_back() {
-        for (encoding, size) in [(Encoding::Plain, 44), (Encoding::Hardened, 88)] {
+        for (encoding, size) in [(Encoding::Plain, 44), (Encoding::Hardened, 96)] {
             let state = state();
             let mut ram = ram(&state, encoding);
             let layout = Layout::find(&image(size + 4), &ram, &state, encoding).unwrap();
@@ -223,9 +266,17 @@ mod tests {
             let watch = Watch { layout, state };
             assert!(!watch.changed(&ram));
 
-            // another size, validly encoded: the state changed
+            // another size, validly encoded...
             let other = State { size: 7, ..state };
             ram[16..16 + encoding.word(7).len()].copy_from_slice(&encoding.word(7));
+            if encoding == Encoding::Hardened {
+                // ...is not a state while the sum is the one of the size
+                // before
+                assert_eq!(layout.decode(&ram), None);
+                assert!(!watch.changed(&ram));
+                ram[SUM_AT..SUM_AT + 8].copy_from_slice(&encoding.word(sum_of(&other)));
+            }
+            // ...the state changed
             assert_eq!(layout.decode(&ram), Some(other));
             assert!(watch.changed(&ram));
 
@@ -238,10 +289,11 @@ mod tests {
     fn a_broken_pair_is_not_a_state() {
         let state = state();
         let ram = ram(&state, Encoding::Hardened);
-        let layout = Layout::find(&image(88), &ram, &state, Encoding::Hardened).unwrap();
+        let layout = Layout::find(&image(96), &ram, &state, Encoding::Hardened).unwrap();
         let watch = Watch { layout, state };
-        // one bit in one copy of each field in turn: 4 + 4, 4 + 4, 32 + 32, 4 + 4
-        for byte in 16..16 + 88 {
+        // one bit in one copy of each field in turn: 4 + 4, 4 + 4, 32 + 32,
+        // 4 + 4, and the sum, 4 + 4
+        for byte in 16..16 + 96 {
             let mut broken = ram.clone();
             broken[byte] ^= 0x10;
             assert_eq!(layout.decode(&broken), None, "byte {byte}");
@@ -255,6 +307,29 @@ mod tests {
             let mut other = ram.clone();
             other[byte] ^= 0x10;
             assert!(watch.changed(&other), "byte {byte}");
+        }
+    }
+
+    /// What a call that lands in a function that writes one word leaves:
+    /// each word of the state is a valid pair, and they are not those of
+    /// the sum.
+    #[test]
+    fn a_word_that_changed_alone_is_not_a_state() {
+        let state = state();
+        let ram = ram(&state, Encoding::Hardened);
+        let layout = Layout::find(&image(96), &ram, &state, Encoding::Hardened).unwrap();
+        let watch = Watch { layout, state };
+        // the size, the counter, the address, the sum: one more
+        for (at, value) in [
+            (16, state.size),
+            (24, state.last.counter),
+            (96, state.last.addr),
+            (SUM_AT, sum_of(&state)),
+        ] {
+            let mut other = ram.clone();
+            other[at..at + 8].copy_from_slice(&Encoding::Hardened.word(value + 1));
+            assert_eq!(layout.decode(&other), None, "offset {at}");
+            assert!(!watch.changed(&other));
         }
     }
 

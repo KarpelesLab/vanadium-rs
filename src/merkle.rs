@@ -38,6 +38,12 @@
 //!   entry are [`SecU32`]. A corrupted state is an invalid encoding, which
 //!   every operation reports to the glitch handler before it does anything
 //!   else.
+//! * The size and the two words of the last entry are tied by a fourth
+//!   word, their sum, that every operation checks with the encodings. A
+//!   call that a fault sends into a function that writes one protected
+//!   word (the increment of the size instead of its read, the record of
+//!   a step that is given the address of the size) leaves a word that is
+//!   valid alone, and not with the others (kind S2).
 //! * An answer is a [`GsBool`] that comes out of the comparison of a
 //!   digest with the stored root, or of the size with a constant: it is
 //!   never a `bool` on the way. The branches inside the operations are
@@ -168,7 +174,7 @@
 //! assert_eq!(slot, None);
 //! ```
 
-use glitchshield::consts::{ENUM_0, ENUM_1, ENUM_2};
+use glitchshield::consts::{ENUM_0, ENUM_1, ENUM_2, ENUM_31};
 use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
 
 use crate::platform::{Platform, SHA256_SIZE};
@@ -204,8 +210,18 @@ const NODE_PREFIX: [u8; 1] = [0x01];
 /// A SHA-256 digest: the hash of a leaf or of a node.
 type Digest = [u8; SHA256_SIZE];
 
+/// What the sum of the state starts from: the sum of a tree is not one of
+/// the words it covers.
+const SUM_SEED: u32 = ENUM_31;
+
+/// The sum of a tree of `size` entries whose last one is `last`: no one
+/// of the three words can change and leave it.
+const fn sum_of(size: u32, last: Entry) -> u32 {
+    SUM_SEED ^ size ^ last.addr ^ last.counter
+}
+
 /// The trusted state of the anti-replay tree: its root, its size and its
-/// last entry. 88 bytes.
+/// last entry. 96 bytes.
 ///
 /// The state starts from the signed manifest ([`new`](Self::new)) and then
 /// only changes through [`insert`](Self::insert) and
@@ -222,6 +238,13 @@ pub struct MerkleTree {
     last_addr: SecU32,
     /// Counter of the last entry.
     last_counter: SecU32,
+    /// [`sum_of`] the size and the last entry. The three words are
+    /// protected one by one, and the functions that write one of them
+    /// are a few bytes from those that read it: a call that lands in a
+    /// neighbour, or in any function that stores through its first
+    /// argument, leaves a word that is valid and wrong (S2). The sum only
+    /// moves in a commit, with the words.
+    sum: SecU32,
 }
 
 impl MerkleTree {
@@ -238,6 +261,7 @@ impl MerkleTree {
             size: SecU32::from(size),
             last_addr: SecU32::from(last_entry.addr),
             last_counter: SecU32::from(last_entry.counter),
+            sum: SecU32::from(sum_of(size, last_entry)),
         };
         tree.verify_integrity();
         tree
@@ -365,6 +389,7 @@ impl MerkleTree {
             let was_last = self.last_addr.eq(old.addr) & self.last_counter.eq(old.counter);
             gs_if!((was_last) {
                 self.set_last_entry(new);
+                self.sum ^= sum_of(0, old) ^ sum_of(0, new);
             });
             // Entered without its decision, the block ends here (S1).
             ok.assert_true();
@@ -390,10 +415,12 @@ impl MerkleTree {
             self.size.lt(1).assert_true();
 
             // The first entry: the tree is its leaf.
+            let last = self.last_entry();
             let root = hash_entry(platform, entry);
             self.set_root(&root);
             self.set_last_entry(entry);
             self.size.set(1);
+            self.sum ^= sum_of(0, last) ^ sum_of(1, entry);
             // Entered without its decision, the block ends here (S1).
             empty.assert_true();
             // The answer is the decision that led here, not a constant.
@@ -411,7 +438,8 @@ impl MerkleTree {
         // `level` is the number of nodes of the climb, and the height at
         // which the new leaf is attached.
         let count = proof.len();
-        let others = (self.size.get().count_ones() as usize).wrapping_sub(1);
+        let size = self.size.get();
+        let others = (size.count_ones() as usize).wrapping_sub(1);
         let level = count.wrapping_sub(others);
 
         // With fewer nodes than there are other subtrees, the subtraction
@@ -442,6 +470,7 @@ impl MerkleTree {
                 self.set_last_entry(entry);
                 self.size.inc();
                 self.size.verify();
+                self.sum ^= sum_of(size, last) ^ sum_of(size.wrapping_add(1), entry);
                 // Entered without its decision, the block ends here (S1).
                 ok.assert_true();
 
@@ -461,12 +490,18 @@ impl MerkleTree {
             && self.last_entry() == last_entry
     }
 
-    /// Reports a corrupted state to the glitch handler.
+    /// Reports a corrupted state to the glitch handler: a value whose two
+    /// copies disagree, or a size and a last entry that are not those of
+    /// the sum.
     fn verify_integrity(&self) {
+        let sum = sum_of(self.size.get(), self.last_entry());
+        self.sum.eq(sum).assert_true();
+        // The root comes last. `assert_true` returns with `TRUE` where a
+        // function returns its value, and this is the end of the
+        // functions that write the state: a call that a fault sends to
+        // one of them instead of to a comparison would hand that word to
+        // its caller as the answer.
         self.root.verify();
-        self.last_addr.verify();
-        self.last_counter.verify();
-        self.size.verify();
     }
 
     /// The last entry, decoded to be hashed.
@@ -477,12 +512,12 @@ impl MerkleTree {
     /// Stores a new root, and checks that it is stored.
     fn set_root(&mut self, root: &Digest) {
         self.root = SecBytes::from(root);
-        // A store that was cut short leaves a root without its check
-        // copy...
-        self.verify_integrity();
-        // ...and one that did not happen leaves the previous root, which
-        // is a valid one.
+        // A store that did not happen leaves the previous root, which is
+        // a valid one...
         self.root.eq_bytes(root).assert_true();
+        // ...and one that was cut short leaves a root without its check
+        // copy. Last, for what `verify_integrity` says of its own end.
+        self.verify_integrity();
     }
 
     /// Stores a new last entry, and checks that it is stored.

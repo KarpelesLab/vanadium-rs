@@ -241,9 +241,10 @@ impl World {
 // ---------------------------------------------------------------- basics
 
 #[test]
-fn the_state_is_as_small_as_upstreams() {
-    // root and shadow, size, entry and shadow: 32 + 32 + 8 + 8 + 8
-    assert_eq!(core::mem::size_of::<MerkleTree>(), 88);
+fn the_state_is_upstreams_and_one_word() {
+    // root and shadow, size, entry and shadow, as upstream: 32 + 32 + 8 +
+    // 8 + 8; then the sum of the size and of the entry, and its shadow
+    assert_eq!(core::mem::size_of::<MerkleTree>(), 88 + 8);
 }
 
 #[test]
