@@ -683,6 +683,13 @@ fn stops() -> Vec<(&'static str, Vec<u8>)> {
                 program.call(number::REVERSE, CODE + 0x5c0, Second::Value(200));
             }),
         ),
+        // One byte is its own reverse, and is written all the same.
+        (
+            "reverse_code_byte",
+            guest(&|program| {
+                program.call(number::REVERSE, CODE + 0x5c0, Second::Value(1));
+            }),
+        ),
         (
             "hash_past_memory",
             guest(&|program| {
