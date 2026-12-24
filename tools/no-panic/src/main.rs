@@ -472,7 +472,7 @@ fn streaming<P: Platform, const CODE: usize, const STACK: usize, const DATA: usi
             0 => report(vm.start(part(&mut signature), &mut flow)),
             1 => {
                 let budget = if flag() { Some(word()) } else { None };
-                let verdict = vm.run(either(&own, &upstream), budget, &mut flow);
+                let verdict = vm.run(either(&own, upstream), budget, &mut flow);
                 judge(&verdict, &flow);
             }
             2 => vm.reset(),
@@ -557,7 +557,7 @@ fn flat() {
         },
         part(&mut input),
         part(&mut output),
-        either(&own, &upstream),
+        either(&own, upstream),
     );
     if flag() {
         machine.collect_debug(part(&mut text));
@@ -848,7 +848,7 @@ fn calls() {
     let mut machine = Remote;
     while flag() {
         let mut cpu = any_cpu();
-        let served = ecall::dispatch(either(&own, &upstream), &mut machine, &mut cpu);
+        let served = ecall::dispatch(either(&own, upstream), &mut machine, &mut cpu);
         note(u32::from(served.is_ok()));
         take_cpu(&cpu);
     }

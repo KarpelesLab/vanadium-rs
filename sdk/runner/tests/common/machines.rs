@@ -136,7 +136,7 @@ type Device = SoftwarePlatform<PageServer>;
 /// The system calls that the streaming VM serves a guest: the calls of
 /// `vanadium_rs` under upstream's numbers.
 fn rust_vm_calls() -> &'static [Syscall<Paged<Device>>] {
-    &Syscall::UPSTREAM
+    Syscall::UPSTREAM
 }
 
 /// Whether the streaming VM serves the system call `number`. It stops a

@@ -173,7 +173,7 @@ const RELEASED: Sealed = FlowSig::seal(&[STEP_START, STEP_EXIT], 0x5EA1_ED00);
 fn launch<P: Platform>(vm: &mut Vm<P>, signature: &[u8]) -> Option<u32> {
     let mut flow = FlowSig::new();
     vm.start(signature, &mut flow).ok()?;
-    let verdict = vm.run(&Syscall::UPSTREAM, None, &mut flow);
+    let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
     // The keys are not needed any more.
     vm.reset();
     gs_if!((verdict.exited_with(0)) {
@@ -514,7 +514,7 @@ fn main() {
         vm.start(&signature, &mut flow).expect("the manifest is signed");
 
         let verdict = loop {
-            let verdict = vm.run(&Syscall::UPSTREAM, Some(1), &mut flow);
+            let verdict = vm.run(Syscall::UPSTREAM, Some(1), &mut flow);
             if verdict.outcome() != Outcome::Running {
                 break verdict;
             }

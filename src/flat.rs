@@ -59,7 +59,6 @@
 //! }
 //! let (mut data, mut stack, mut heap) = ([0u8; 64], [0u8; 64], [0u8; 64]);
 //! let mut output = [0u8; 16];
-//! let table = Syscall::UPSTREAM;
 //!
 //! let mut machine = Flat::new(
 //!     Sections {
@@ -70,7 +69,7 @@
 //!     },
 //!     b"",
 //!     &mut output,
-//!     &table,
+//!     Syscall::UPSTREAM,
 //! );
 //! let mut cpu = Cpu::new();
 //! cpu.pc = 0x0001_0000;

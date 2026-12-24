@@ -1191,7 +1191,7 @@ fn run_on_the_vm(package: Package) -> VmRun {
     let mut flow = FlowSig::new();
     vm.start(&signature, &mut flow)
         .expect("the VM starts the application");
-    let verdict = vm.run(&Syscall::UPSTREAM, Some(100_000), &mut flow);
+    let verdict = vm.run(Syscall::UPSTREAM, Some(100_000), &mut flow);
     let outcome = verdict.outcome();
     if let Outcome::Exit(code) = outcome {
         assert_eq!(verdict.exited_with(code), GsBool::TRUE);

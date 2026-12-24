@@ -283,13 +283,13 @@ fn launch<P: Platform>(vm: &mut Vm<P>, signature: &[u8], slice: Option<u32>) -> 
     panic_on_glitch();
     let mut flow = FlowSig::new();
     if vm.start(signature, &mut flow).is_err() {
-        let verdict = vm.run(&Syscall::UPSTREAM, None, &mut FlowSig::new());
+        let verdict = vm.run(Syscall::UPSTREAM, None, &mut FlowSig::new());
         assert_eq!(judge(&verdict, &flow), Outcome::NotStarted);
         assert_eq!(*vm.cpu(), Cpu::new());
         return Outcome::NotStarted;
     }
     loop {
-        let verdict = vm.run(&Syscall::UPSTREAM, slice, &mut flow);
+        let verdict = vm.run(Syscall::UPSTREAM, slice, &mut flow);
         match judge(&verdict, &flow) {
             Outcome::Running => assert!(slice.is_some(), "a run without a budget ends"),
             outcome => return outcome,
@@ -807,7 +807,7 @@ fn a_vm_that_is_reset_runs_another_application() {
     let mut flow = FlowSig::new();
     vm.start(&data.signature, &mut flow)
         .expect("an honest start");
-    let verdict = vm.run(&Syscall::UPSTREAM, Some(5000), &mut flow);
+    let verdict = vm.run(Syscall::UPSTREAM, Some(5000), &mut flow);
     assert_eq!(judge(&verdict, &flow), Outcome::Running);
     let asked = vm.platform().exchanges();
     assert!(asked > 2);
@@ -815,7 +815,7 @@ fn a_vm_that_is_reset_runs_another_application() {
     vm.reset();
     assert_eq!(vm.platform().exchanges(), asked);
     assert_eq!(vm.platform().transport().exit_code(), None);
-    let verdict = vm.run(&Syscall::UPSTREAM, None, &mut FlowSig::new());
+    let verdict = vm.run(Syscall::UPSTREAM, None, &mut FlowSig::new());
     assert_eq!(verdict.outcome(), Outcome::NotStarted);
 
     // Another host, with another application.

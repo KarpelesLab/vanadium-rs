@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     let mut flow = FlowSig::new();
     let end = match vm.start(&signature, &mut flow) {
         Ok(()) => {
-            let verdict = vm.run(&Syscall::UPSTREAM, None, &mut flow);
+            let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
             // Best effort: the run is over either way.
             let _ = std::io::stderr().write_all(vm.platform().debug_text());
             // As upstream's `stream_run_app`: the exit code of the guest,

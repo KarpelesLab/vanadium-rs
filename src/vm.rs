@@ -38,7 +38,7 @@
 //! fn launch<P: Platform>(vm: &mut Vm<P>, signature: &[u8]) -> Option<u32> {
 //!     let mut flow = FlowSig::new();
 //!     vm.start(signature, &mut flow).ok()?;
-//!     let verdict = vm.run(&Syscall::UPSTREAM, None, &mut flow);
+//!     let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
 //!     // The keys are not needed any more.
 //!     vm.reset();
 //!     gs_if!((verdict.exited_with(0)) {

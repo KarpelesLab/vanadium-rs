@@ -639,7 +639,7 @@ fn a_run_can_be_resumed() {
         let mut arena = guest.arena();
         let mut output = [UNSENT; 256];
         let table = Syscall::UPSTREAM;
-        let mut machine = Flat::new(arena.lend(), b"", &mut output, &table);
+        let mut machine = Flat::new(arena.lend(), b"", &mut output, table);
         let mut cpu = guest.cpu();
         let mut steps = 0;
         let outcome = loop {
@@ -667,7 +667,7 @@ fn a_trap_does_not_release_the_word() {
     let mut arena = guest.arena();
     let mut output = [0; 16];
     let table = Syscall::UPSTREAM;
-    let mut machine = Flat::new(arena.lend(), b"", &mut output, &table);
+    let mut machine = Flat::new(arena.lend(), b"", &mut output, table);
     let mut flow = FlowSig::new();
     let verdict = machine.run(&mut guest.cpu(), 1000, &mut flow);
     assert_eq!(verdict.outcome(), Outcome::Trap(Trap::Syscall, 55));
@@ -898,7 +898,7 @@ fn a_refusal_stops_the_guest_where_it_is_decided() {
         let before = arena.clone();
         let mut output = [UNSENT; 16];
         let table = Syscall::UPSTREAM;
-        let mut machine = Flat::new(arena.lend(), b"", &mut output, &table);
+        let mut machine = Flat::new(arena.lend(), b"", &mut output, table);
         let mut cpu = guest.cpu();
 
         assert_eq!(ask(&mut machine, &mut cpu), Err(trap));
@@ -1280,7 +1280,7 @@ fn the_calls_are_those_of_the_table() {
     let guest = Guest::new(&programs::OK);
     let mut arena = guest.arena();
     let mut output = [0; 4];
-    let mut machine = Flat::new(arena.lend(), b"", &mut output, &Syscall::UPSTREAM);
+    let mut machine = Flat::new(arena.lend(), b"", &mut output, Syscall::UPSTREAM);
     let mut flow = FlowSig::new();
     let verdict = machine.run(&mut guest.cpu(), 1000, &mut flow);
     assert_eq!(judge(&verdict, &flow), Outcome::Exit(142));
@@ -1300,6 +1300,6 @@ fn a_machine_is_printed_without_its_memory() {
     assert!(!shown.contains('['), "{shown}");
 
     let mut output = [0; 4];
-    let machine = Flat::new(sections, b"secret", &mut output, &Syscall::UPSTREAM);
+    let machine = Flat::new(sections, b"secret", &mut output, Syscall::UPSTREAM);
     assert_eq!(std::format!("{machine:?}"), "Flat { .. }");
 }

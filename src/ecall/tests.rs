@@ -594,7 +594,7 @@ fn a_machine_without_a_debug_method_drops_the_text() {
     let table = Syscall::<Mute>::UPSTREAM;
     let mut machine = Mute { read: 0 };
     let mut cpu = asking(number::DEBUG, BASE, 100);
-    assert_eq!(dispatch(&table, &mut machine, &mut cpu), Ok(()));
+    assert_eq!(dispatch(table, &mut machine, &mut cpu), Ok(()));
     assert_eq!(cpu, asking(number::DEBUG, BASE, 100));
     // The text is read from the guest in a build that hands it over.
     let read = if cfg!(feature = "debug") { 100 } else { 0 };

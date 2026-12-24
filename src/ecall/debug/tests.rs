@@ -194,7 +194,7 @@ fn the_flat_machine_collects_the_texts() {
             },
             b"",
             &mut output,
-            &table,
+            table,
         );
 
         // Without a buffer, a text is dropped.

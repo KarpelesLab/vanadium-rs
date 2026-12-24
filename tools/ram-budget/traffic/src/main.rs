@@ -59,7 +59,7 @@ fn run<const CODE: usize, const STACK: usize, const DATA: usize>(
     let mut flow = FlowSig::new();
     vm.start(&signature, &mut flow)
         .map_err(|error| format!("the start is refused: {error:?}"))?;
-    let outcome = vm.run(&Syscall::UPSTREAM, None, &mut flow).outcome();
+    let outcome = vm.run(Syscall::UPSTREAM, None, &mut flow).outcome();
     if outcome != Outcome::Exit(0) {
         return Err(format!("the guest ended with {outcome:?}"));
     }

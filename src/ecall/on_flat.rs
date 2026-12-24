@@ -252,7 +252,7 @@ impl Arena {
         let table = Syscall::UPSTREAM;
 
         let (outcome, debug) = {
-            let mut machine = Flat::new(self.lend(), b"", &mut output, &table);
+            let mut machine = Flat::new(self.lend(), b"", &mut output, table);
             machine.collect_debug(&mut text);
             let mut flow = FlowSig::new();
             let outcome = machine.run(&mut cpu, 9, &mut flow).outcome();

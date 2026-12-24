@@ -132,7 +132,7 @@ fn run_on_upstreams_host(programs: &Programs, scenario: &str) -> Run {
 
     let mut flow = FlowSig::new();
     let started = vm.start(&package.signature, &mut flow).is_ok();
-    let verdict = vm.run(&Syscall::UPSTREAM, None, &mut flow);
+    let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
     let outcome = verdict.outcome();
     let told = match outcome {
         Outcome::Exit(code) => {

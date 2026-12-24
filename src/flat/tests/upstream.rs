@@ -172,13 +172,13 @@ impl Table for OneByte {
         }
 
         Syscall::UPSTREAM
-            .into_iter()
+            .iter()
             .map(|call| match call.number() {
                 ecall::number::SEND => Syscall::new(ecall::number::SEND, send),
                 ecall::number::KECCAK256_INIT => Syscall::new(call.number(), init),
                 ecall::number::KECCAK256_UPDATE => Syscall::new(call.number(), update),
                 ecall::number::KECCAK256_FINAL => Syscall::new(call.number(), finish),
-                _ => call,
+                _ => *call,
             })
             .collect()
     }

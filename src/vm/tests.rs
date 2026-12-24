@@ -296,7 +296,7 @@ fn package(program: &[u32]) -> Host {
 
 /// Upstream's calls, for the machine of a VM of any cache sizes.
 fn upstream<const C: usize, const S: usize, const D: usize>()
--> [Syscall<Paged<TestPlatform, C, S, D>>; 9] {
+-> &'static [Syscall<Paged<TestPlatform, C, S, D>>] {
     Syscall::UPSTREAM
 }
 
@@ -371,7 +371,7 @@ impl<const C: usize, const S: usize, const D: usize> World<C, S, D> {
 
     /// Runs the guest with upstream's calls.
     fn run(&mut self, budget: Option<u32>) -> Outcome {
-        self.run_with(&upstream(), budget)
+        self.run_with(upstream(), budget)
     }
 
     /// Runs the guest to its end.

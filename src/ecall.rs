@@ -358,12 +358,18 @@ impl<M: ?Sized> Syscall<M> {
     }
 }
 
-impl<M: Machine + ?Sized> Syscall<M> {
+impl<'t, M: Machine + ?Sized + 't> Syscall<M> {
     /// The calls of this module, under upstream's numbers and in the
     /// order of upstream's table: [`debug()`], [`exit`],
     /// [`keccak256_init`], [`keccak256_update`], [`keccak256_final`],
     /// [`send`], [`recv`], [`host_add`] and [`reverse`].
-    pub const UPSTREAM: [Self; 9] = [
+    ///
+    /// A slice, which is what a run takes, and not an array: how many
+    /// calls upstream has is not in the type, and a call that upstream
+    /// adds is one more entry here. An embedder that wants some of these
+    /// calls, or these and its own, lists them in a table of its own: see
+    /// [`new`](Self::new).
+    pub const UPSTREAM: &'t [Self] = &[
         Self::new(number::DEBUG, debug),
         Self::new(number::EXIT, exit),
         Self::new(number::KECCAK256_INIT, keccak256_init),
