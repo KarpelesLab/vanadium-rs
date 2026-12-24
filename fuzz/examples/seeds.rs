@@ -461,6 +461,28 @@ fn context(program: &mut Program, spoil: (u8, bool, u32), then: u32) {
     };
 }
 
+/// A hash whose context is in the scratch area of the guest, where the
+/// records that say so meet without naming an address: a whole block,
+/// then half of one, the digest, and the same context with a block size
+/// that is not the rate.
+fn scratch(program: &mut Program) {
+    let digest = DATA + 0x40;
+    program
+        .call(number::KECCAK256_INIT, 0, Second::Value(0))
+        .at_scratch()
+        .update(0, DATA, 136)
+        .at_scratch()
+        .update(0, DATA + 0x88, 64)
+        .at_scratch()
+        .call(number::KECCAK256_FINAL, 0, Second::Address(digest))
+        .at_scratch()
+        .call(number::SEND, digest, Second::Value(32))
+        .poke(0, 1, true, 0)
+        .at_scratch()
+        .call(number::KECCAK256_FINAL, 0, Second::Address(digest))
+        .at_scratch();
+}
+
 /// Sends of every size up to the largest, a send of no byte at an
 /// address that is in no section, and a send of one byte too many.
 fn sends(program: &mut Program) {
@@ -719,8 +741,11 @@ fn guests() -> Vec<(&'static str, u8, u8, Box<dyn Fn(&mut Program)>)> {
             0,
             spoiled((3, true, 1), number::KECCAK256_FINAL),
         ),
+        ("scratch", SMALL | APART, 0, Box::new(scratch)),
         ("sends", LARGE | APART, 0, Box::new(sends)),
         ("receives", SMALL | APART, 0b1110_0100, Box::new(receives)),
+        // The same, from a host that always has what is asked for.
+        ("receives_whole", LARGE | APART, 0, Box::new(receives)),
         ("reverses", SMALL | APART, 0, Box::new(reverses)),
         ("texts", LARGE | APART, 0, Box::new(texts)),
         ("touching", LARGE | TOUCHING, 0, Box::new(touching)),
@@ -805,6 +830,14 @@ fn vm_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         (named, seed(name, 0, [NONE; 3]))
     });
     let mut seeds: Vec<(&'static str, Vec<u8>)> = plain.collect();
+    // And the guests that are stopped at once: no lie, after the first
+    // three bytes of their header.
+    seeds.extend(stops().into_iter().map(|(name, bytes)| {
+        let named: &'static str = Box::leak(format!("plain_{name}").into_boxed_str());
+        let (header, records) = bytes.split_at(vm::HEADER);
+        let lies = [0; vm_host::HEADER - 3];
+        (named, [&header[..3], &lies, records].concat())
+    }));
     seeds.extend([
         // Three starts that are refused, then the run.
         (

@@ -37,6 +37,7 @@
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::cpu::reg;
 use vanadium_rs::ecall::number;
+use vanadium_rs::wire::SectionId;
 use vanadium_rs_host::package::{AppSpec, Package};
 
 use crate::input::{Input, filler};
@@ -251,7 +252,7 @@ pub mod kind {
 ///
 /// | Bytes | Field |
 /// |---|---|
-/// | 0 | `kind`, in its low four bits: see [`kind`] |
+/// | 0 | `kind`, in its low four bits: see [`kind`]. Bit 7: the first address of a call, of an update and of a store into a hash context is the [scratch area](Guest::scratch) of the guest, whatever `p` is |
 /// | 1 | `regs`: two registers, or a register and a variant |
 /// | 2–3 | `p`: an address, as a page of the table of the guest in the high byte and an offset in the low one, or an offset |
 /// | 4–5 | `q`: a [value](value), an address, or a variant |
@@ -553,7 +554,7 @@ impl Guest {
             let Some(record) = Record::read(input) else {
                 break;
             };
-            assemble(record, &table, &mut code);
+            assemble(record, &table, Self::scratch_of(&layout), &mut code);
             records += 1;
         }
         push32(
@@ -575,6 +576,19 @@ impl Guest {
             records,
             code_len,
         }
+    }
+
+    /// The scratch area of an application: 64 bytes into its stack, with
+    /// room for a hash context, which then lies over two pages.
+    fn scratch_of(layout: &Layout) -> u32 {
+        let pages = layout.pages(SectionId::Stack, 1);
+        pages[0] + 0x40
+    }
+
+    /// Where the records that say so make their calls: see
+    /// [`Record`].
+    pub fn scratch(&self) -> u32 {
+        Self::scratch_of(&self.layout)
     }
 
     /// Guest memory before the run: the pages of the package.
@@ -620,10 +634,21 @@ fn offset(p: u16) -> i32 {
     i32::from(p & 0x3ff) - 0x200
 }
 
+/// The bit of [`Record::kind`] that puts the first address of a record
+/// in the scratch area of the guest.
+pub const SCRATCH: u8 = 0x80;
+
 /// Appends the instructions of `record` to `code`: at most [`LONGEST`]
-/// bytes.
-fn assemble(record: Record, table: &[u32], code: &mut Vec<u8>) {
+/// bytes. `scratch` is the address of the scratch area.
+fn assemble(record: Record, table: &[u32], scratch: u32, code: &mut Vec<u8>) {
     let Record { regs, p, q, .. } = record;
+    // Where a call, an update and a store into a context are made: three
+    // records that are to meet at one address need one bit each, not
+    // two equal bytes.
+    let first = match record.kind & SCRATCH {
+        0 => address(table, p),
+        _ => scratch,
+    };
     let low = REGISTERS[usize::from(regs & 15)];
     let high = REGISTERS[usize::from(regs >> 4)];
     let base = BASES[usize::from(regs & 7)];
@@ -640,12 +665,12 @@ fn assemble(record: Record, table: &[u32], code: &mut Vec<u8>) {
                 0 => value(q),
                 _ => address(table, q),
             };
-            push_li(code, reg::A0, address(table, p));
+            push_li(code, reg::A0, first);
             push_li(code, reg::A1, second);
             call(code, NUMBERS[usize::from(regs & 15)]);
         }
         kind::UPDATE => {
-            push_li(code, reg::A0, address(table, p));
+            push_li(code, reg::A0, first);
             push_li(code, reg::A1, address(table, q));
             push_li(code, reg::A2, MESSAGES[usize::from(regs >> 4)]);
             call(code, number::KECCAK256_UPDATE);
@@ -702,7 +727,7 @@ fn assemble(record: Record, table: &[u32], code: &mut Vec<u8>) {
         _ => {
             let at = CONTEXT_OFFSETS[usize::from(regs & 7)];
             let width = if regs & 8 == 0 { 2 } else { 0 };
-            push_li(code, reg::T2, address(table, p));
+            push_li(code, reg::T2, first);
             push_li(code, reg::T1, value(q));
             push32(code, asm::store(width, reg::T1, reg::T2, at));
         }
@@ -747,6 +772,14 @@ impl Program {
             table: guest.table,
             records: Vec::new(),
         }
+    }
+
+    /// Makes the last record one whose first address is the scratch area
+    /// of the guest.
+    pub fn at_scratch(&mut self) -> &mut Self {
+        let last = self.records.last_mut().expect("a record");
+        last.kind |= SCRATCH;
+        self
     }
 
     /// The input of the guest: `header`, then the records.
