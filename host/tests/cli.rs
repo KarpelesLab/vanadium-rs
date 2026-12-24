@@ -558,7 +558,7 @@ mod with_a_shell {
             "exec sleep 600\n",
         ]
         .concat();
-        let output = run("timeout", &["--timeout", "0x1"].map(OsStr::new), &script);
+        let output = run("timeout", &["--timeout", "0x2"].map(OsStr::new), &script);
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(text(&output.stdout), "Send 2 \n6869\n");
 

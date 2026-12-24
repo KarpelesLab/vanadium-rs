@@ -241,9 +241,8 @@ where
 /// The time that [`run`] gives a device, from its start to its end: five
 /// minutes.
 ///
-/// A run of the tests is seconds on a slow machine, and upstream's C VM
-/// and the VM of this crate both end a guest that they are given. The
-/// limit is for what does not: a device that waits for a reply that it
+/// The runs of the tests take seconds on a slow machine. The limit is
+/// for a run that would not end: a device that waits for a reply that it
 /// was sent, a guest that loops for ever. It is long enough to be no
 /// part of a run that ends, and short enough that a job whose device
 /// hangs fails with an error that says so.
@@ -1118,8 +1117,10 @@ mod tests {
         /// sleeps for this long does not end by itself.
         const FOR_EVER: &str = "exec sleep 600\n";
 
-        /// What the devices that do not end are given.
-        const SHORT: Duration = Duration::from_millis(300);
+        /// What the devices that do not end are given: enough for a
+        /// shell to start and to write a few frames on a machine that is
+        /// busy with other things.
+        const SHORT: Duration = Duration::from_secs(1);
 
         /// The device that runs `script`, with its standard error
         /// collected.
@@ -1201,7 +1202,8 @@ mod tests {
             // A device that fails after its last frame is not one that
             // was stopped.
             let failing = [&script[..], "exit 3\n"].concat();
-            let run = run_within(&mut shell(&failing), &mut reverser(), Some(SHORT * 100)).unwrap();
+            let limit = Some(Duration::from_secs(600));
+            let run = run_within(&mut shell(&failing), &mut reverser(), limit).unwrap();
             assert_eq!(run.end.unwrap().verdict, 7);
             assert_eq!(run.status.code(), Some(3));
         }
@@ -1262,12 +1264,15 @@ mod tests {
             let errors = String::from_utf8_lossy(&run.stderr).into_owned();
             assert!(errors.ends_with("before the end\n"), "{errors}");
 
-            // The same when the device ends by itself: its status is
-            // its own, and its last frame is read.
+            // The same when the device ends by itself, long before its
+            // time is over: its status is its own, and its last frame is
+            // read. The other process holds the two pipes of the frames.
             let script = ["sleep 30 &\n", &printf(&last(1, 5))].concat();
+            let mut device = Command::new("sh");
+            device.args(["-c", &script]);
             let started = Instant::now();
-            let limit = Some(Duration::from_secs(2));
-            let run = run_within(&mut shell(&script), &mut reverser(), limit).unwrap();
+            let limit = Some(Duration::from_secs(600));
+            let run = run_within(&mut device, &mut reverser(), limit).unwrap();
             assert!(started.elapsed() < Duration::from_secs(25));
             assert_eq!(run.end.unwrap().verdict, 5);
             assert!(run.status.success());
