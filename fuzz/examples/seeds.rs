@@ -138,6 +138,10 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         .op(LOAD_WORD, a, 0, (2, 6, 0, 0))
         .op(LOAD_WORD, a, 0, (2, 6, 1, 0))
         .op(LOAD_WORD, a, 0, (2, 7, 1, 0))
+        // Its data and its MAC at the counter of the current one, then
+        // the page of another address.
+        .op(LOAD_WORD, a, 0, (2, 7, 1, 2))
+        .op(LOAD_WORD, a, 0, (2, 7, 1, 3))
         .op(LOAD_WORD, a, 0, (2, 8, 1, 0))
         .op(LOAD_WORD, a, 0, (2, 5, 3, 0))
         .op(LOAD_WORD, a, 0, HONEST)

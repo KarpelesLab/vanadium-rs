@@ -728,6 +728,8 @@ impl Host {
     /// | 5 | the honest reply number `a` of the session, whatever it answered |
     /// | 6 | the earlier honest reply number `a` to this request: for a page, an older version with the proof it had |
     /// | 7 | the page of that earlier reply with the proof of this one |
+    /// | 7, `b` % 4 = 2 | its data and its MAC with the counter and the proof of this one: what a MAC that did not cover the counter would let through |
+    /// | 7, `b` % 4 = 3 | the page of reply number `a` to any page request, with the proof of this one: the same for the address |
     /// | 8 | the page of this reply with the proof of that earlier one |
     /// | 9 | `a` bytes of the input |
     /// | 10 | the reply with byte `a` set to `b` |
@@ -765,10 +767,32 @@ impl Host {
                 reply = self.recorded[a % self.recorded.len()].1.clone();
             }
             6 => reply = earlier.unwrap_or(&reply).clone(),
+            7 if b % 4 == 3 && matches!(kind, Kind::Page(_)) => {
+                let pages: Vec<&Vec<u8>> = self
+                    .recorded
+                    .iter()
+                    .filter(|((command, _), page)| {
+                        *command == Command::RequestPage && page.len() >= PAGE_RESPONSE_SIZE
+                    })
+                    .map(|(_, page)| page)
+                    .collect();
+                if !pages.is_empty() && reply.len() >= PAGE_RESPONSE_SIZE {
+                    let page = &pages[a % pages.len()][..PAGE_RESPONSE_SIZE];
+                    reply[..PAGE_RESPONSE_SIZE].copy_from_slice(page);
+                }
+            }
             7 | 8 if writeable_page => {
                 let earlier = earlier.unwrap_or(&reply);
-                reply = match action {
-                    7 => tamper::splice(earlier, &reply, PAGE_RESPONSE_SIZE),
+                let whole = earlier.len().min(reply.len()) >= PAGE_RESPONSE_SIZE;
+                reply = match (action, b % 4) {
+                    (7, 2) if whole => {
+                        // The counter is between the data and the MAC.
+                        let counter = PAGE_SIZE..PAGE_SIZE + 4;
+                        let mut mixed = tamper::splice(earlier, &reply, PAGE_RESPONSE_SIZE);
+                        mixed[counter.clone()].copy_from_slice(&reply[counter]);
+                        mixed
+                    }
+                    (7, _) => tamper::splice(earlier, &reply, PAGE_RESPONSE_SIZE),
                     _ => tamper::splice(&reply, earlier, PAGE_RESPONSE_SIZE),
                 };
             }
