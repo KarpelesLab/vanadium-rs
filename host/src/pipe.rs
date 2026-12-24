@@ -20,7 +20,10 @@
 //!   [`Transport`], a [`PageServer`](crate::server::PageServer) for one,
 //!   until the last frame.
 //! * [`run`] starts the device as a child process, whose standard output
-//!   and standard input are the two pipes, and serves it.
+//!   and standard input are the two pipes, and serves it. The device has
+//!   a limited time to end, [`DEFAULT_TIMEOUT`] unless [`run_within`]
+//!   is given another: a device that never answers is killed, and the
+//!   run says so.
 //! * [`Remote`] is the device end: the host at the other end of the
 //!   pipes, as the [`Transport`] of a
 //!   [`SoftwarePlatform`](crate::platform::SoftwarePlatform).
@@ -70,9 +73,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::cell::Cell;
 use std::fmt;
-use std::io::{self, BufReader, Read, Write};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::io::{self, Read, Write};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use vanadium_rs::platform::TransportError;
 
@@ -99,7 +107,8 @@ pub struct End {
     pub verdict: i32,
 }
 
-/// Why [`serve`] stopped before the last frame of the device.
+/// Why [`serve`] stopped before the last frame of the device, or why
+/// [`run`] stopped the device.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PipeError {
@@ -114,6 +123,10 @@ pub enum PipeError {
         /// The size of the buffer for the reply, as announced.
         capacity: u32,
     },
+    /// The device had not ended when its time was over, and [`run`]
+    /// killed it: the time that it was given. [`serve`] has no limit
+    /// and does not return this.
+    Timeout(Duration),
 }
 
 impl fmt::Display for PipeError {
@@ -124,6 +137,9 @@ impl fmt::Display for PipeError {
                 f,
                 "not a frame: a request of {request} bytes, for a reply of at most {capacity}"
             ),
+            Self::Timeout(limit) => {
+                write!(f, "the device did not end within {limit:?}: it was killed")
+            }
         }
     }
 }
@@ -132,7 +148,7 @@ impl std::error::Error for PipeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Frame { .. } => None,
+            Self::Frame { .. } | Self::Timeout(_) => None,
         }
     }
 }
@@ -222,10 +238,38 @@ where
     }
 }
 
+/// The time that [`run`] gives a device, from its start to its end: five
+/// minutes.
+///
+/// A run of the tests is seconds on a slow machine, and upstream's C VM
+/// and the VM of this crate both end a guest that they are given. The
+/// limit is for what does not: a device that waits for a reply that it
+/// was sent, a guest that loops for ever. It is long enough to be no
+/// part of a run that ends, and short enough that a job whose device
+/// hangs fails with an error that says so.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What [`run`] still waits, once the device has ended or was killed,
+/// for the end of a standard error that another process holds open.
+const ERRORS_GRACE: Duration = Duration::from_secs(1);
+
+/// Most bytes that are read from a pipe at once.
+const CHUNK: usize = 16 * 1024;
+
+/// How many chunks the thread of the standard output reads ahead of
+/// [`serve`]: a device that writes without end waits after these.
+const CHUNKS_AHEAD: usize = 4;
+
+/// The longest that [`run`] sleeps between two looks at something that
+/// it cannot wait for: the end of a process, with a limit.
+const LONGEST_PAUSE: Duration = Duration::from_millis(10);
+
 /// A run of a device in a child process: see [`run`].
 #[derive(Debug)]
 pub struct Run {
-    /// The last frame of the device, or why [`serve`] did not get one.
+    /// The last frame of the device, or why there was none:
+    /// [`PipeError::Timeout`] whenever the device was killed for its
+    /// time, whatever it had written before.
     pub end: Result<End, PipeError>,
     /// How the process ended.
     pub status: ExitStatus,
@@ -245,49 +289,361 @@ impl Drop for Owned {
     }
 }
 
+/// The time that a run has, and whether it ran out.
+struct Limit {
+    /// The time that was given. `None` for all the time there is.
+    given: Option<Duration>,
+    /// When it is over.
+    deadline: Option<Instant>,
+    /// Whether something was given up because it was over.
+    exceeded: Cell<bool>,
+}
+
+impl Limit {
+    /// A run that starts now. A time that the clock cannot count is all
+    /// the time there is.
+    fn starting(given: Option<Duration>) -> Self {
+        let deadline = given.and_then(|given| Instant::now().checked_add(given));
+        Self {
+            given: deadline.and(given),
+            deadline,
+            exceeded: Cell::new(false),
+        }
+    }
+
+    /// The time that is left: zero once it is over, `None` without a
+    /// limit.
+    fn left(&self) -> Option<Duration> {
+        let deadline = self.deadline?;
+        Some(deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Records that the time is over, and gives the error of what was
+    /// given up.
+    fn exceed(&self) -> io::Error {
+        self.exceeded.set(true);
+        io::ErrorKind::TimedOut.into()
+    }
+
+    /// Sleeps for `pause`, or for the time that is left if that is
+    /// less. An error once the time is over.
+    fn sleep(&self, pause: Duration) -> io::Result<()> {
+        let pause = match self.left() {
+            Some(left) if left.is_zero() => return Err(self.exceed()),
+            Some(left) => pause.min(left),
+            None => pause,
+        };
+        thread::sleep(pause);
+        Ok(())
+    }
+
+    /// The time that the run was given, if it ran out.
+    fn exceeded(&self) -> Option<Duration> {
+        self.given.filter(|_| self.exceeded.get())
+    }
+}
+
+/// The pauses between two looks at something: short at first, then
+/// longer, up to [`LONGEST_PAUSE`].
+struct Pauses(Duration);
+
+impl Pauses {
+    fn new() -> Self {
+        Self(Duration::from_micros(100))
+    }
+
+    /// The next pause.
+    fn next(&mut self) -> Duration {
+        let pause = self.0;
+        self.0 = pause.saturating_mul(2).min(LONGEST_PAUSE);
+        pause
+    }
+}
+
+/// A thread of [`run`], with a name that says whose it is.
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    thread::Builder::new()
+        .name(format!("vanadium pipe: {name}"))
+        .spawn(work)
+        .map(drop)
+}
+
+/// The standard output of a device, read by a thread of its own, so
+/// that the wait for its bytes has an end.
+struct Incoming<'a> {
+    chunks: Receiver<io::Result<Vec<u8>>>,
+    /// The chunk that is being read, and how much of it was.
+    chunk: Vec<u8>,
+    read: usize,
+    limit: &'a Limit,
+}
+
+impl<'a> Incoming<'a> {
+    /// Starts the thread that reads `pipe`. It ends with the pipe, or
+    /// with this reader at the next bytes that it reads.
+    fn new<R: Read + Send + 'static>(mut pipe: R, limit: &'a Limit) -> io::Result<Self> {
+        let (ahead, chunks) = mpsc::sync_channel(CHUNKS_AHEAD);
+        spawn("the output of the device", move || {
+            let mut buffer = vec![0; CHUNK];
+            loop {
+                let chunk = match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(len) => Ok(buffer.get(..len).unwrap_or_default().to_vec()),
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => Err(error),
+                };
+                let failed = chunk.is_err();
+                if ahead.send(chunk).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self {
+            chunks,
+            chunk: Vec::new(),
+            read: 0,
+            limit,
+        })
+    }
+}
+
+impl Read for Incoming<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.read >= self.chunk.len() {
+            let next = match self.limit.left() {
+                Some(left) => self.chunks.recv_timeout(left),
+                None => self
+                    .chunks
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match next {
+                Ok(chunk) => {
+                    self.chunk = chunk?;
+                    self.read = 0;
+                }
+                // The thread has ended: the pipe has.
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(RecvTimeoutError::Timeout) => return Err(self.limit.exceed()),
+            }
+        }
+        let rest = self.chunk.get(self.read..).unwrap_or_default();
+        let count = rest.len().min(buf.len());
+        for (to, from) in buf.iter_mut().zip(rest) {
+            *to = *from;
+        }
+        self.read += count;
+        Ok(count)
+    }
+}
+
+/// The standard input of a device, written by a thread of its own, so
+/// that a device that does not read does not hold its host for ever.
+struct Outgoing<'a> {
+    replies: SyncSender<Vec<u8>>,
+    limit: &'a Limit,
+}
+
+impl<'a> Outgoing<'a> {
+    /// Starts the thread that writes `pipe`. It closes the pipe when
+    /// this writer is dropped, or when the device no longer reads.
+    fn new<W: Write + Send + 'static>(mut pipe: W, limit: &'a Limit) -> io::Result<Self> {
+        // One reply waits while the one before it is written: a device
+        // reads a reply before it asks again, so that in a run that
+        // goes well there is always room.
+        let (replies, written) = mpsc::sync_channel::<Vec<u8>>(1);
+        spawn("the input of the device", move || {
+            for reply in written {
+                if pipe.write_all(&reply).and_then(|()| pipe.flush()).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { replies, limit })
+    }
+}
+
+impl Write for Outgoing<'_> {
+    /// All of `buf`, or nothing: it is written when the thread gets to
+    /// it. An error of the pipe shows at the next write, and at the
+    /// next read, which finds a device that is gone.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut reply = buf.to_vec();
+        let mut pauses = Pauses::new();
+        loop {
+            match self.replies.try_send(reply) {
+                Ok(()) => return Ok(buf.len()),
+                Err(TrySendError::Disconnected(_)) => return Err(io::ErrorKind::BrokenPipe.into()),
+                // The device has two replies to read, and reads neither.
+                Err(TrySendError::Full(back)) => reply = back,
+            }
+            self.limit.sleep(pauses.next())?;
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The standard error of a device, collected by a thread of its own, so
+/// that the device never waits for room to write an error.
+struct Errors {
+    text: Arc<Mutex<Vec<u8>>>,
+    /// Closed when the pipe has ended.
+    ended: Receiver<()>,
+}
+
+impl Errors {
+    /// Starts the thread that reads `pipe` to its end.
+    fn new(mut pipe: ChildStderr) -> io::Result<Self> {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (end, ended) = mpsc::channel();
+        let collected = Arc::clone(&text);
+        spawn("the errors of the device", move || {
+            // Dropped when the thread ends, however it does.
+            let _end = end;
+            let mut buffer = [0; 4096];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(len) => {
+                        let mut text = collected.lock().unwrap_or_else(PoisonError::into_inner);
+                        text.extend(buffer.get(..len).unwrap_or_default());
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    // What was read before a failure is still what the
+                    // device wrote.
+                    Err(_) => break,
+                }
+            }
+        })?;
+        Ok(Self { text, ended })
+    }
+
+    /// What the device wrote, once the pipe has ended or `limit` and
+    /// [`ERRORS_GRACE`] are both over: another process may hold the
+    /// pipe open for longer than the device lives.
+    fn collect(self, limit: &Limit) -> Vec<u8> {
+        // An error either way: the pipe has ended, or the wait has.
+        let _ = match limit.left() {
+            Some(left) => self.ended.recv_timeout(left.max(ERRORS_GRACE)).ok(),
+            None => self.ended.recv().ok(),
+        };
+        let mut text = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *text)
+    }
+}
+
+/// Waits for the end of `child` as long as `limit` leaves time: `None`
+/// when the time is over and the process still runs.
+fn wait_within(child: &mut Child, limit: &Limit) -> io::Result<Option<ExitStatus>> {
+    if limit.left().is_none() {
+        return child.wait().map(Some);
+    }
+    // The standard library has no wait with a limit: look, and sleep.
+    let mut pauses = Pauses::new();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if limit.sleep(pauses.next()).is_err() {
+            return Ok(None);
+        }
+    }
+}
+
 /// Starts the device `device`, serves it with `host` over its standard
-/// output and its standard input ([`serve`]), and waits for its end.
+/// output and its standard input ([`serve`]), and waits for its end, for
+/// [`DEFAULT_TIMEOUT`] at most: [`run_within`] with that limit.
+///
+/// # Errors
+///
+/// An error when the process cannot be started or waited for. A device
+/// that stops in the middle of a frame, and one that is killed for its
+/// time, are not errors of this function: they are in [`Run::end`], with
+/// the status and the errors of the process.
+pub fn run<T: Transport + ?Sized>(device: &mut Command, host: &mut T) -> io::Result<Run> {
+    run_within(device, host, Some(DEFAULT_TIMEOUT))
+}
+
+/// Starts the device `device`, serves it with `host` over its standard
+/// output and its standard input ([`serve`]), and waits for its end, for
+/// `timeout` at most. `None` is no limit.
 ///
 /// The standard error of the device is left as `device` says: inherited
 /// by default, and collected in [`Run::stderr`] if it is piped. A device
 /// that is still running when its frames stop making sense is killed.
 ///
+/// # The limit
+///
+/// The time runs from the start of the process to its end, last frame
+/// and exit included. A device that has not ended by then is killed and
+/// waited for: no process is left, [`Run::end`] is
+/// [`PipeError::Timeout`], and [`Run::status`] is that of a process that
+/// was killed. It does not matter what the device was doing: waiting
+/// for a reply that it had been sent, not reading its replies, running
+/// a guest that does not end, or staying after its last frame.
+///
+/// The function returns then, and does not wait for a pipe either: a
+/// process that the device started, and that holds a pipe of the device
+/// open, is not waited for. What that process writes to the standard
+/// error later is not in [`Run::stderr`].
+///
 /// # Errors
 ///
-/// An error when the process cannot be started or waited for. A device
-/// that stops in the middle of a frame is not an error of this function:
-/// it is in [`Run::end`], with the status and the errors of the process.
-pub fn run<T: Transport + ?Sized>(device: &mut Command, host: &mut T) -> io::Result<Run> {
+/// An error when the process or one of the threads that read and write
+/// its pipes cannot be started, or when the process cannot be waited
+/// for. A device that stops in the middle of a frame, and one that is
+/// killed for its time, are not errors of this function: they are in
+/// [`Run::end`], with the status and the errors of the process.
+pub fn run_within<T: Transport + ?Sized>(
+    device: &mut Command,
+    host: &mut T,
+    timeout: Option<Duration>,
+) -> io::Result<Run> {
     let child = device
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut child = Owned(child);
+    let limit = Limit::starting(timeout);
     let missing = || io::Error::other("the device has no pipe");
-    let mut to_device = child.0.stdin.take().ok_or_else(missing)?;
-    let mut from_device = BufReader::new(child.0.stdout.take().ok_or_else(missing)?);
-    // Read apart, so that the device never waits for room to write an
-    // error.
-    let errors = child.0.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut errors = Vec::new();
-            // What was read before a failure is still what the device
-            // wrote.
-            let _ = stderr.read_to_end(&mut errors);
-            errors
-        })
-    });
+    let to_device = child.0.stdin.take().ok_or_else(missing)?;
+    let from_device = child.0.stdout.take().ok_or_else(missing)?;
+    let errors = child.0.stderr.take().map(Errors::new).transpose()?;
+    // No pipe is read or written here: a read and a write have no limit
+    // of their own, and nothing unblocks them while another process
+    // holds the other end.
+    let mut from_device = Incoming::new(from_device, &limit)?;
+    let mut to_device = Outgoing::new(to_device, &limit)?;
 
-    let end = serve(host, &mut from_device, &mut to_device);
+    let served = serve(host, &mut from_device, &mut to_device);
+    // The device reads the end of its standard input, and is told by
+    // its standard output if it writes on.
     drop(to_device);
-    if end.is_err() {
+    drop(from_device);
+    let ended = match served {
+        Ok(_) => wait_within(&mut child.0, &limit)?,
         // The device may be waiting for a reply that will not come.
-        let _ = child.0.kill();
-    }
-    let status = child.0.wait()?;
+        Err(_) => None,
+    };
+    let status = match ended {
+        Some(status) => status,
+        None => {
+            // Fails if the device has just ended, which is what is
+            // wanted.
+            let _ = child.0.kill();
+            child.0.wait()?
+        }
+    };
     let stderr = errors
-        .and_then(|errors| errors.join().ok())
+        .map(|errors| errors.collect(&limit))
         .unwrap_or_default();
+    let end = match limit.exceeded() {
+        Some(given) => Err(PipeError::Timeout(given)),
+        None => served,
+    };
     Ok(Run {
         end,
         status,
@@ -609,5 +965,312 @@ mod tests {
     fn hexadecimal() {
         assert_eq!(hex(&[]), "");
         assert_eq!(hex(&[0x00, 0x1f, 0xa0, 0xff]), "001fa0ff");
+    }
+
+    #[test]
+    fn errors_are_displayed() {
+        assert_eq!(
+            PipeError::Timeout(Duration::from_secs(300)).to_string(),
+            "the device did not end within 300s: it was killed"
+        );
+        assert_eq!(
+            PipeError::Timeout(Duration::from_millis(250)).to_string(),
+            "the device did not end within 250ms: it was killed"
+        );
+        assert_eq!(
+            PipeError::Frame {
+                request: 7,
+                capacity: 0xffff_ffff
+            }
+            .to_string(),
+            "not a frame: a request of 7 bytes, for a reply of at most 4294967295"
+        );
+    }
+
+    #[test]
+    fn a_limit_counts_down_and_says_when_it_ran_out() {
+        // No limit: there is always time, and it never runs out.
+        let none = Limit::starting(None);
+        assert_eq!(none.left(), None);
+        none.sleep(Duration::ZERO).unwrap();
+        assert_eq!(none.exceeded(), None);
+
+        // A time that no clock counts is no limit.
+        let for_ever = Limit::starting(Some(Duration::MAX));
+        assert_eq!(for_ever.left(), None);
+        for_ever.exceeded.set(true);
+        assert_eq!(for_ever.exceeded(), None);
+
+        let hour = Duration::from_secs(3600);
+        let long = Limit::starting(Some(hour));
+        assert!(
+            long.left()
+                .is_some_and(|left| left <= hour && left > hour / 2)
+        );
+        long.sleep(Duration::ZERO).unwrap();
+        assert_eq!(long.exceeded(), None);
+
+        // Over from the start.
+        let over = Limit::starting(Some(Duration::ZERO));
+        assert_eq!(over.left(), Some(Duration::ZERO));
+        // Passing the deadline is not giving something up for it.
+        assert_eq!(over.exceeded(), None);
+        let error = over.sleep(Duration::from_secs(3600)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(over.exceeded(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn pauses_grow_up_to_the_longest() {
+        let mut pauses = Pauses::new();
+        let first: Vec<Duration> = (0..12).map(|_| pauses.next()).collect();
+        assert_eq!(first[0], Duration::from_micros(100));
+        assert_eq!(first[1], Duration::from_micros(200));
+        assert!(first.is_sorted());
+        assert_eq!(first[11], LONGEST_PAUSE);
+    }
+
+    /// The reader with a limit gives the bytes of its pipe, in the sizes
+    /// that are asked for, then the end of the pipe; and an error when
+    /// the time is over and the pipe has neither bytes nor an end.
+    #[test]
+    fn a_read_has_an_end() {
+        let limit = Limit::starting(Some(Duration::from_secs(3600)));
+        let bytes: Vec<u8> = (0..40_000).map(|i| (i % 251) as u8).collect();
+        let mut from = Incoming::new(Cursor::new(bytes.clone()), &limit).unwrap();
+        let mut read = vec![0; 7];
+        from.read_exact(&mut read).unwrap();
+        assert_eq!(read, bytes[..7]);
+        let mut rest = Vec::new();
+        from.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, bytes[7..]);
+        assert_eq!(from.read(&mut read).unwrap(), 0);
+        assert_eq!(limit.exceeded(), None);
+
+        // A pipe that nothing is written to, and that is not closed.
+        let (silent, _held) = io::pipe().unwrap();
+        let given = Duration::from_millis(50);
+        let limit = Limit::starting(Some(given));
+        let mut from = Incoming::new(silent, &limit).unwrap();
+        let error = from.read(&mut read).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(limit.exceeded(), Some(given));
+    }
+
+    /// The writer with a limit hands what it is given to its pipe, in
+    /// order, and gives up when the time is over and the pipe takes
+    /// nothing.
+    #[test]
+    fn a_write_has_an_end() {
+        let limit = Limit::starting(None);
+        let (mut read, pipe) = io::pipe().unwrap();
+        let mut to = Outgoing::new(pipe, &limit).unwrap();
+        to.write_all(b"one, ").unwrap();
+        to.write_all(b"two").unwrap();
+        to.flush().unwrap();
+        // The pipe is closed when the writer is dropped.
+        drop(to);
+        let mut written = String::new();
+        read.read_to_string(&mut written).unwrap();
+        assert_eq!(written, "one, two");
+
+        // A pipe that nothing reads holds a megabyte back: the first
+        // write is in the thread, the second waits for it, and the
+        // third has nowhere to go.
+        let (_held, pipe) = io::pipe().unwrap();
+        let given = Duration::from_millis(50);
+        let limit = Limit::starting(Some(given));
+        let mut to = Outgoing::new(pipe, &limit).unwrap();
+        let large = vec![0x5a; 1 << 20];
+        let results: Vec<Option<io::ErrorKind>> = (0..4)
+            .map(|_| to.write_all(&large).err().map(|error| error.kind()))
+            .collect();
+        assert_eq!(results[0], None);
+        assert_eq!(results[3], Some(io::ErrorKind::TimedOut));
+        assert!(results.contains(&Some(io::ErrorKind::TimedOut)));
+        assert_eq!(limit.exceeded(), Some(given));
+
+        // A pipe whose reader is gone.
+        let (read, pipe) = io::pipe().unwrap();
+        drop(read);
+        let limit = Limit::starting(Some(Duration::from_secs(3600)));
+        let mut to = Outgoing::new(pipe, &limit).unwrap();
+        let broken = (0..1000).find_map(|_| {
+            thread::sleep(Duration::from_millis(1));
+            to.write_all(b"reply").err()
+        });
+        assert_eq!(
+            broken.map(|error| error.kind()),
+            Some(io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(limit.exceeded(), None);
+    }
+
+    /// Devices written for a POSIX shell: what [`run_within`] does with
+    /// one that ends, and with each way of not ending.
+    #[cfg(unix)]
+    mod with_a_shell {
+        use std::os::unix::process::ExitStatusExt;
+
+        use super::*;
+
+        /// Longer than any of these tests is given: a device that
+        /// sleeps for this long does not end by itself.
+        const FOR_EVER: &str = "exec sleep 600\n";
+
+        /// What the devices that do not end are given.
+        const SHORT: Duration = Duration::from_millis(300);
+
+        /// The device that runs `script`, with its standard error
+        /// collected.
+        fn shell(script: &str) -> Command {
+            let mut device = Command::new("sh");
+            device.args(["-c", script]).stderr(Stdio::piped());
+            device
+        }
+
+        /// The command of the shell that writes `bytes`.
+        fn printf(bytes: &[u8]) -> String {
+            let escapes: String = bytes.iter().map(|byte| format!("\\{byte:03o}")).collect();
+            format!("printf '{escapes}'\n")
+        }
+
+        /// Whether a process has the identifier that the device wrote
+        /// first on its standard error.
+        fn still_there(stderr: &[u8]) -> bool {
+            let text = String::from_utf8_lossy(stderr);
+            let pid = text.lines().next().expect("the identifier of the device");
+            assert!(pid.parse::<u32>().is_ok(), "{pid}");
+            Command::new("sh")
+                .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+                .status()
+                .expect("a shell")
+                .success()
+        }
+
+        /// Runs `script` as a device that has [`SHORT`] to end and does
+        /// not, and returns its run with the requests that the host
+        /// got: the device was killed, in time, and is no more.
+        fn stopped(script: &str) -> (Run, Vec<Vec<u8>>) {
+            let mut requests = Vec::new();
+            let mut host = from_fn(|request: &[u8], response: &mut [u8]| {
+                requests.push(request.to_vec());
+                // A reply as long as the device has room for.
+                response.fill(0x5a);
+                Ok(response.len())
+            });
+            let script = format!("echo $$ >&2\n{script}");
+            let started = Instant::now();
+            let run = run_within(&mut shell(&script), &mut host, Some(SHORT)).unwrap();
+            let elapsed = started.elapsed();
+
+            assert!(
+                matches!(run.end, Err(PipeError::Timeout(given)) if given == SHORT),
+                "{:?}",
+                run.end
+            );
+            assert_eq!(run.status.signal(), Some(9), "{}", run.status);
+            assert!(!run.status.success());
+            // Not before its time, and long before the device would
+            // have ended by itself.
+            assert!(elapsed >= SHORT, "{elapsed:?}");
+            assert!(elapsed < Duration::from_secs(120), "{elapsed:?}");
+            assert!(!still_there(&run.stderr), "the device was not waited for");
+            (run, requests)
+        }
+
+        #[test]
+        fn a_device_that_ends_is_served_with_or_without_a_limit() {
+            let script = [
+                "echo 'a line of errors' >&2\n",
+                &printf(&frame(&[1, 2, 3], 8)),
+                &printf(&last(1, 7)),
+            ]
+            .concat();
+            for limit in [None, Some(Duration::from_secs(3600)), Some(Duration::MAX)] {
+                let run = run_within(&mut shell(&script), &mut reverser(), limit).unwrap();
+                let end = run.end.unwrap();
+                assert_eq!((end.started, end.verdict), (true, 7));
+                assert!(run.status.success());
+                assert_eq!(run.stderr, b"a line of errors\n");
+            }
+            // The limit of `run`.
+            let run = run(&mut shell(&script), &mut reverser()).unwrap();
+            assert_eq!(run.end.unwrap().verdict, 7);
+
+            // A device that fails after its last frame is not one that
+            // was stopped.
+            let failing = [&script[..], "exit 3\n"].concat();
+            let run = run_within(&mut shell(&failing), &mut reverser(), Some(SHORT * 100)).unwrap();
+            assert_eq!(run.end.unwrap().verdict, 7);
+            assert_eq!(run.status.code(), Some(3));
+        }
+
+        /// The device writes nothing, and does not end.
+        #[test]
+        fn a_device_that_never_answers_is_killed() {
+            let (_, requests) = stopped(FOR_EVER);
+            assert!(requests.is_empty());
+        }
+
+        /// The device asks once, is answered, and does not go on.
+        #[test]
+        fn a_device_that_stops_asking_is_killed() {
+            let script = [&printf(&frame(&[1, 2, 3], 8)), FOR_EVER].concat();
+            let (_, requests) = stopped(&script);
+            assert_eq!(requests, [vec![1, 2, 3]]);
+
+            // In the middle of a frame.
+            let script = [&printf(&frame(&[1, 2, 3], 8)[..9]), FOR_EVER].concat();
+            let (_, requests) = stopped(&script);
+            assert!(requests.is_empty());
+        }
+
+        /// The device writes its last frame, and stays.
+        #[test]
+        fn a_device_that_does_not_exit_is_killed() {
+            let script = [&printf(&last(1, 7)), FOR_EVER].concat();
+            let (_, requests) = stopped(&script);
+            assert!(requests.is_empty());
+        }
+
+        /// The device asks for replies of a megabyte and reads none:
+        /// the pipe takes the start of the first one, and no more.
+        #[test]
+        fn a_device_that_does_not_read_is_killed() {
+            let ask = printf(&frame(&[9], FRAME_MAX));
+            let script = [&ask[..], &ask, &ask, &ask, FOR_EVER].concat();
+            let (_, requests) = stopped(&script);
+            // The host answered until its replies had nowhere to go.
+            assert!(
+                (2..=3).contains(&requests.len()),
+                "{} requests",
+                requests.len()
+            );
+        }
+
+        /// The device starts a process that keeps its three pipes open
+        /// for longer than the device lives: the run ends with the
+        /// device, not with the pipes.
+        #[test]
+        fn a_pipe_that_another_process_holds_is_not_waited_for() {
+            let script = ["sleep 30 &\n", "echo 'before the end' >&2\n", FOR_EVER].concat();
+            let started = Instant::now();
+            let (run, _) = stopped(&script);
+            assert!(started.elapsed() < Duration::from_secs(25));
+            // What the device wrote before it was killed is collected.
+            let errors = String::from_utf8_lossy(&run.stderr).into_owned();
+            assert!(errors.ends_with("before the end\n"), "{errors}");
+
+            // The same when the device ends by itself: its status is
+            // its own, and its last frame is read.
+            let script = ["sleep 30 &\n", &printf(&last(1, 5))].concat();
+            let started = Instant::now();
+            let limit = Some(Duration::from_secs(2));
+            let run = run_within(&mut shell(&script), &mut reverser(), limit).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(25));
+            assert_eq!(run.end.unwrap().verdict, 5);
+            assert!(run.status.success());
+        }
     }
 }
