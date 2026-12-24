@@ -41,9 +41,9 @@ yet.**
 - **Not finished.** Of the ten milestones of the
   [roadmap](ROADMAP.md), 0 to 6 are done, 7 and 8 are in progress and 9
   is not started. The roadmap says what was verified at each.
-- **No human review, no audit.** No person has reviewed or audited the
-  code. What checks it is its tests, and the comparisons with upstream's
-  code that the roadmap describes.
+- **No independent review, no audit.** The code has had no independent
+  human review and no audit. What checks it is its tests, and the
+  comparisons with upstream's code that the roadmap describes.
 - **Fault resistance: simulated, and for one module.** The campaign of
   [`campaign/`](campaign/README.md) runs the compiled code of the Merkle
   anti-replay tree (`verify_proof`, `insert`, `update`) in an

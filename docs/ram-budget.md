@@ -11,10 +11,10 @@ the sources, with the compiler and with the build options. This command
 prints them for the sources as they are:
 
 ```sh
-docs/ram-budget/measure.sh
+tools/ram-budget/measure.sh
 ```
 
-What it needs is said at the top of [the script](ram-budget/measure.sh).
+What it needs is said at the top of [the script](../tools/ram-budget/measure.sh).
 Every table below names the part of its output that it comes from.
 
 ## In short
@@ -100,12 +100,12 @@ built here.
 ## The stack
 
 Output of `measure.sh stack`, which builds
-[a bare-metal image](ram-budget/image/src/main.rs) for
+[a bare-metal image](../tools/ram-budget/image/src/main.rs) for
 `thumbv6m-none-eabi`: a `static` VM, the `launch` of the documentation of
 `src/vm.rs`, the nine system calls of upstream, and
-[a platform](ram-budget/probe/src/lib.rs) whose functions compute
+[a platform](../tools/ram-budget/probe/src/lib.rs) whose functions compute
 nothing and are never inlined. Nothing is run. The deepest stack is
-[computed from the file](ram-budget/stack.py): the frame of each function
+[computed from the file](../tools/ram-budget/stack.py): the frame of each function
 as the compiler recorded it (`-Z emit-stack-sizes`), summed along the
 deepest path of calls that the disassembly shows, from the entry point.
 
@@ -117,7 +117,7 @@ deepest path of calls that the disassembly shows, from the entry point.
 | `3` | 2 728 | 2 792 | 2 456, with `debug` 2 512 |
 
 The other settings are those of
-[the profile](ram-budget/Cargo.toml): `panic = "abort"`, no LTO, default
+[the profile](../tools/ram-budget/Cargo.toml): `panic = "abort"`, no LTO, default
 caches.
 
 - **What is deepest.** Always the receive call, which holds the reply of
@@ -222,11 +222,11 @@ on the guest: the buffer of `echo` is on its stack.
 ## Refreshing this page
 
 ```sh
-docs/ram-budget/measure.sh            # everything, a few minutes
-docs/ram-budget/measure.sh sizes      # The VM: first table
-docs/ram-budget/measure.sh layout     # The VM: second table
-docs/ram-budget/measure.sh stack      # The stack, .data, Against rule 3
-docs/ram-budget/measure.sh traffic    # What a slot buys
+tools/ram-budget/measure.sh            # everything, a few minutes
+tools/ram-budget/measure.sh sizes      # The VM: first table
+tools/ram-budget/measure.sh layout     # The VM: second table
+tools/ram-budget/measure.sh stack      # The stack, .data, Against rule 3
+tools/ram-budget/measure.sh traffic    # What a slot buys
 ```
 
 The first lines of the output are the last commit that changed the
@@ -234,5 +234,5 @@ crate, and the compiler: put them at the top of this page with the new
 figures. `stack` ends with one line
 an image, which is the table of [The stack](#the-stack).
 
-`docs/ram-budget/` is a Cargo project of its own, as `sdk/` and
+`tools/ram-budget/` is a Cargo project of its own, as `sdk/` and
 `campaign/` are. It is not built or checked by CI.

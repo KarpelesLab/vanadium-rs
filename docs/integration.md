@@ -101,7 +101,7 @@ with [`vanadium_rs::wire::Manifest::parse`](../src/wire/manifest.rs).
 - [`host/src/platform.rs`](../host/src/platform.rs): `SoftwarePlatform`,
   complete and tested, on the primitives of `purecrypto`. Its keys are
   public and it needs `std`.
-- [`docs/ram-budget/probe/src/lib.rs`](ram-budget/probe/src/lib.rs): a
+- [`tools/ram-budget/probe/src/lib.rs`](../tools/ram-budget/probe/src/lib.rs): a
   `no_std` platform that computes nothing, built for
   `thumbv6m-none-eabi`. It shows the shape, not the content.
 
@@ -141,7 +141,7 @@ static mut VM: Vm<Device, 2, 2, 8> = Vm::new(Device);
 
 How the one `&mut` to such a `static` is made is your choice: an `unsafe`
 line at the entry point, as in the bare-metal image of
-[`docs/ram-budget/image/src/main.rs`](ram-budget/image/src/main.rs), or a
+[`tools/ram-budget/image/src/main.rs`](../tools/ram-budget/image/src/main.rs), or a
 cell of your runtime.
 
 A slot is 272 bytes of RAM, and each cache needs at least one, which is
@@ -394,12 +394,12 @@ to end the process with status 3.
 - **`panic = "abort"`**, and a panic handler that resets: the core is
   written not to panic, your code may.
 - **Check that no panic path is linked.** In the bare-metal image of
-  [`docs/ram-budget/`](ram-budget.md#the-stack), built for
+  [`tools/ram-budget/`](ram-budget.md#the-stack), built for
   `thumbv6m-none-eabi` with rustc 1.100.0 at commit `d935724`, no symbol
   of `core::panicking` is linked at opt-levels 2, 3 and `"s"`. At `"z"`
   one is: the compiler keeps, out of line, the length check of a copy
   whose two lengths the pager has just compared. Nothing reaches it
-  without a fault. `docs/ram-budget/measure.sh stack` prints the count
+  without a fault. `tools/ram-budget/measure.sh stack` prints the count
   for each build.
 - **The stack.** A run takes 2.5 to 2.8 KB of stack besides that of your
   platform's functions, by a computation that was not confirmed on a

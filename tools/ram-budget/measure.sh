@@ -17,7 +17,7 @@
 #   traffic what the example guests of sdk/guests ask of their host, for
 #           several sizes of the caches.
 #
-#   docs/ram-budget/measure.sh [sizes|layout|stack|traffic]
+#   tools/ram-budget/measure.sh [sizes|layout|stack|traffic]
 #
 # Without an argument, the four. Needs cargo with the Rust target
 # thumbv6m-none-eabi and llvm-nm; for `stack`, also python3, llvm-size,
@@ -29,7 +29,7 @@
 # `layout` and `stack`, so that the compiler that is asked is the one
 # that makes the sizes. Nothing built that way is run.
 #
-# The build directory is $CARGO_TARGET_DIR, or docs/ram-budget/target.
+# The build directory is $CARGO_TARGET_DIR, or tools/ram-budget/target.
 
 set -eu
 
