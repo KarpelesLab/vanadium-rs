@@ -1,0 +1,355 @@
+# Fuzz targets
+
+The device has one party to talk to, the host, and the host is the
+attacker: it stores the pages of the guest, and answers every request with
+the bytes it likes. These targets play that host, and check the parts that
+its bytes go through.
+
+## The targets
+
+| Target | What runs | Property |
+|---|---|---|
+| `pager_host` | A session of the pager against an honest `PageServer` whose replies the input tampers with. | An access that succeeds gives the bytes that the package provided or that the guest wrote. A reply that the host spoiled is refused with the documented error, and the pager is then in the documented state. |
+| `pager_start` | `Pager::start` on any reply to the manifest request and any signature, then a few operations. | A start succeeds exactly when the signature verifies and the fields pass the documented checks, which the target does again on its own. A refusal is the documented one. |
+| `pager_layout` | The pager with an honest host, on any manifest. | Whatever the sections are (adjacent, one inside another, cut inside a page, at the ends of the address space), the guest reads what was provided and what it wrote. |
+| `packager` | `Package::build` on any specification, then the pager on the package. | The packager refuses what its documentation refuses and builds the package that it describes: manifest, signed bytes, pages, MACs, tree. |
+| `wire` | Every parser of `wire` and `proof`, and the builders. | Each parser accepts exactly what its documentation says. What parses is written again to the same bytes, or to bytes that parse to the same value where a side byte has two spellings. `Request::parse` and the builders of the device agree. |
+| `merkle` | `MerkleTree` (the device) against `Tree` (the host), with honest and spoiled proofs. | An operation is accepted exactly when the full tree agrees, and the device is then at its root, size and last entry. A refusal changes nothing. The `FlowSig` has the documented steps. |
+| `page_server` | `PageServer::handle` on any request. | The server answers or refuses as the table of its documentation says, changes nothing when it refuses, and serves proofs that a device accepts. |
+| `cpu` | The interpreter: decode and execute. | Nothing panics, and what holds for every instruction is asserted. |
+
+No target injects a fault, so the glitch handler of `glitchshield` must
+never run. Every target but `cpu`, which does not use `glitchshield`,
+installs one that aborts: a call is a crash.
+
+## Where things are
+
+* `fuzz_targets/<target>.rs` installs the glitch handler and calls the
+  check. Its doc comment says what the target checks.
+* `src/` is a library with the checks, one module for each target, and
+  what they share: the reader of the input, a model of guest memory, the
+  edits of a reply. The format of each input is in the documentation of
+  its module.
+* `examples/replay.rs` runs inputs through a target without the fuzzer, on
+  a stable toolchain.
+* `examples/seeds.rs` writes the seeds from the fields of each format, and
+  runs each through its target first.
+* `seeds/<target>/` holds the seeds: small inputs that reach far. An
+  honest session, old versions of a page served again, a page of an
+  earlier launch, a forged counter, a commit that is not acknowledged.
+* `corpus/`, `artifacts/` and `coverage/` are what the fuzzer writes. They
+  are not committed.
+
+The crate depends on `libfuzzer-sys`, on the two crates under test, and on
+`glitchshield` for the glitch handler and the types of the hardened
+answers. It has no `unsafe`.
+
+## Running a target
+
+The targets need a nightly toolchain and `cargo-fuzz`. They were written
+and run with `rustc 1.101.0-nightly (75a75c3e0 2026-09-26)` and
+`cargo-fuzz 0.13.1`.
+
+```sh
+cd fuzz
+mkdir -p corpus/pager_host
+cargo +nightly fuzz run pager_host corpus/pager_host seeds/pager_host -- -max_len=1602
+```
+
+The first directory receives what the fuzzer finds, and the seeds are only
+read. `-max_len` is the longest input that the target reads:
+
+| Target | `-max_len` |
+|---|---|
+| `pager_host` | 1602 |
+| `pager_start`, `pager_layout`, `packager` | 512 |
+| `wire` | 1500 |
+| `merkle` | 1024 |
+| `page_server` | 1300 |
+| `cpu` | the default |
+
+`cargo +nightly fuzz run -s none <target> ...` builds without
+AddressSanitizer. The crates under test have no `unsafe`, what the targets
+report is a panic or a property that does not hold, and `pager_host` runs
+seven times faster that way.
+
+An input that fails is written to `artifacts/<target>/`. To run it again,
+on a stable toolchain and under a debugger if needed:
+
+```sh
+cargo run --release --example replay -- pager_host artifacts/pager_host/crash-...
+```
+
+`cargo +nightly fuzz tmin <target> <file>` makes it smaller. The seeds are
+made again, after a format has changed, with:
+
+```sh
+cargo run --release --example seeds -- seeds
+```
+
+## Why the inputs have a structure
+
+A reply made of random bytes is refused at its MAC, and a fuzzer that only
+has that learns nothing about the checks behind it. The input of
+`pager_host` is a list of operations of the guest, ten bytes each, and for
+each of them which exchange the host tampers with and how. The host
+chooses among the replies that are close to an honest one: the honest
+reply with a bit flipped or a length changed, an earlier reply to the same
+request, the page of one moment with the proof of another, the data of an
+old version at the counter of the current one, the page of another
+address. One edit is one that no host can make: a page at another counter
+with a right MAC, forged with the keys of the launch, which the target has
+because the random source of the test platform is deterministic. It
+reaches the checks that come after the MAC.
+
+The other targets follow the same idea: a manifest is the difference from
+a valid one, a section is in one of four regions so that sections often
+touch, a request to the page server is built from fields so that a commit
+is often the next version of a page.
+
+## What counts as written when an operation fails
+
+`pager_host` keeps a model of guest memory, and has to know what a failed
+operation wrote. The documentation of `Pager` decides every case:
+
+* a store writes after its page is in the cache: a store that fails wrote
+  nothing, and a store whose page was cached does not fail on the host;
+* a buffer write, and the copy of a receive, go page after page: the bytes
+  before the page that is refused are written;
+* a read leaves the bytes of the pages before the refused one in the
+  buffer;
+* a commit that the host received and whose reply is refused changes
+  nothing in guest memory, and stops the pager: memory cannot be read
+  until a reset, which forgets it;
+* a receive whose reply is refused copies nothing.
+
+The error does not say which page was refused. The target takes it from
+the exchange that failed. The rule is in the documentation of
+`src/pager_host.rs`.
+
+## What the targets found
+
+`packager` and `pager_layout` found, in less than a second each, that the
+pager stops with `PagerError::Inconsistent`, on an honest host, when a
+page of another section lies among the pages that the heap or the stack
+creates on its way to the page that is accessed. The device accepts such a
+manifest, and `Inconsistent` is documented as not reached without a fault.
+The two tests of `host/tests/fuzz_regressions.rs` reproduce it without the
+fuzzer, and are ignored until it is decided.
+
+Until then the sessions with an honest host expect that refusal where
+their model predicts it: see `KNOWN_GROWTH_OVER_ANOTHER_SECTION` in
+`src/honest.rs`. Set it to `false` to have the targets report it again.
+
+## Checking that a target can fail
+
+A target that never fails proves nothing. Each was run against the crates
+with one deliberate defect at a time, with one worker and no sanitizer,
+from an empty corpus and then from the seeds. The time is the one to the
+first failure, and "in the seeds" says that a seed fails.
+
+| Target | Defect | From nothing | From the seeds |
+|---|---|---|---|
+| `pager_host` | a writeable page is accepted without the check of its proof | 1.8 s, 7,258 runs | in the seeds |
+| `pager_host` | a writeable page with a proof of no node is accepted | 3.8 s, 14,186 runs | in the seeds |
+| `pager_host` | a page of the code is accepted at a counter that is not 0 | 4.1 s, 14,252 runs | in the seeds |
+| `pager_host` | the reply to a commit is accepted whatever its proof | 1.7 s, 5,718 runs | in the seeds |
+| `pager_host` | the reply to the first commit of a page is accepted whatever its proof | 0.7 s, 2,736 runs | in the seeds |
+| `pager_host` | the pager goes on after a commit whose reply it refused | 1.6 s, 5,891 runs | in the seeds |
+| `pager_host` | the MAC of a writeable page is not checked | 1.0 s, 4,090 runs | in the seeds |
+| `pager_host` | the MAC of a page of the code is not checked | 1.0 s, 3,697 runs | in the seeds |
+| `pager_host` | the static key authenticates a page at any counter | 5.0 s, 14,258 runs | in the seeds |
+| `pager_host` | a MAC that is right for the counter before is accepted | 59.0 s, 206,019 runs | in the seeds |
+| `pager_host` | a MAC that is right for the page next to the one asked is accepted | 7.3 s, 25,480 runs | in the seeds |
+| `pager_host` | the same, for a writeable page only | 24.8 s, 82,923 runs | in the seeds |
+| `pager_host` | the keys of a launch are those of the launch before | 0.0 s, 2 runs | in the seeds |
+| `pager_host` | the caches are not erased by a reset nor by a start | 8.0 s, 24,981 runs | in the seeds |
+| `pager_host` | a reply to a receive that is longer than asked is cut, not refused | 1.9 s, 6,760 runs | in the seeds |
+| `pager_host` | a reply to a receive that is too long is copied, then refused | 2.5 s, 7,185 runs | in the seeds |
+| `pager_host` | a buffer write goes on after the page that is refused | 4.4 s, 11,978 runs | in the seeds |
+| `pager_host` | the data of a reply is in the slot before its checks | 2.0 s, 7,062 runs | in the seeds |
+| `pager_host` | a page that leaves a cache is not committed | 0.4 s, 2,118 runs | in the seeds |
+| `pager_host` | a pager that runs can be started again | 0.7 s, 3,001 runs | in the seeds |
+| `pager_host` | a 16-bit instruction in the last two bytes of the code is refused | 2.6 s, 9,740 runs | in the seeds |
+| `pager_start` | a pager that runs can be started again | 0.0 s, 403 runs | in the seeds |
+| `pager_start` | the signature of the manifest is not checked | 0.0 s, 326 runs | in the seeds |
+| `pager_start` | a `bss` above the end of the data is accepted | 0.5 s, 17,914 runs | in the seeds |
+| `pager_start` | a stack that does not end at a page is accepted | 0.5 s, 18,453 runs | in the seeds |
+| `pager_start` | the manifest has the data before the stack, read and written | 0.1 s, 245 runs | in the seeds |
+| `pager_layout` | a page that leaves a cache is not committed | 0.3 s, 5,573 runs | in the seeds |
+| `pager_layout` | a 16-bit instruction in the last two bytes of the code is refused | 0.6 s, 9,277 runs | in the seeds |
+| `pager_layout` | the top of the data wraps after the last page of the address space | 0.4 s, 7,949 runs | 0.2 s, 1,095 runs |
+| `pager_layout` | a section holds the address of its end | 0.0 s, 1,025 runs | in the seeds |
+| `pager_layout` | the first page to create is the one after `bss`, rounded up | 0.8 s, 6,848 runs | in the seeds |
+| `pager_layout` | a `bss` above the end of the data is accepted | 0.1 s, 1,793 runs | 4.7 s, 34,724 runs |
+| `pager_layout` | a stack that does not end at a page is accepted | 0.3 s, 3,824 runs | 0.9 s, 4,234 runs |
+| `packager` | a page that leaves a cache is not committed | 0.2 s, 6,787 runs | in the seeds |
+| `packager` | a 16-bit instruction in the last two bytes of the code is refused | 10.4 s, 95,501 runs | 0.8 s, 5,846 runs |
+| `packager` | a section holds the address of its end | 0.1 s, 1,866 runs | in the seeds |
+| `packager` | the manifest has the data before the stack, read and written | 0.1 s, 959 runs | in the seeds |
+| `packager` | two checks of the specification are exchanged | 0.0 s, 771 runs | in the seeds |
+| `packager` | `bss` is the start of the data | 0.0 s, 1,224 runs | in the seeds |
+| `packager` | the last entry of the manifest is the first of the tree | 0.0 s, 762 runs | in the seeds |
+| `wire` | the manifest has the data before the stack, read and written | 0.9 s, 41,278 runs | in the seeds |
+| `wire` | a send request whose size field is wrong is parsed | 1.6 s, 88,001 runs | in the seeds |
+| `wire` | a proof of up to 64 nodes is parsed | 0.0 s, 84 runs | in the seeds |
+| `wire` | a reply to a receive of exactly the size asked is refused | the empty input | in the seeds |
+| `wire` | a page of the code with bytes after it is parsed | 0.0 s, 4 runs | in the seeds |
+| `merkle` | `insert` accepts any proof of the right length | 0.2 s, 4,158 runs | in the seeds |
+| `merkle` | `update` does not follow the last entry | 0.3 s, 3,311 runs | in the seeds |
+| `merkle` | `insert` refuses one entry too early, at `u32::MAX - 1` | 0.1 s, 2,629 runs | in the seeds |
+| `merkle` | `update` does not record `STEP_UPDATE` | 0.1 s, 2,486 runs | in the seeds |
+| `merkle` | `verify_proof` accepts the last entry with no node | 0.1 s, 2,942 runs | in the seeds |
+| `merkle` | `insert` attaches the new leaf one level too low | 0.2 s, 4,367 runs | in the seeds |
+| `page_server` | a commit at any later counter is taken | 0.8 s, 21,991 runs | in the seeds |
+| `page_server` | a commit of a page of the code is taken | 0.2 s, 6,609 runs | 0.2 s, 1,393 runs |
+| `page_server` | a page is served into a buffer smaller than the largest reply | 1.0 s, 25,702 runs | in the seeds |
+| `page_server` | a new page is taken at any counter | 0.2 s, 5,432 runs | in the seeds |
+| `page_server` | one byte less can be sent | 6.8 s, 115,094 runs | in the seeds |
+
+The defects were edits of `src/` and `host/src/` that are not kept: the
+table says what each was. All 56 pairs of a defect and a target were
+found, from nothing in at most 59 seconds and from the seeds in at most
+five. 51 of them fail on a seed alone, without the fuzzer, and 44 of the
+46 defects do so on the seeds of at least one target.
+
+Three things came out of this:
+
+* `merkle` first missed the insertion that is refused one entry too
+  early: no session fills a tree of 2^32 entries. It got the tree that is
+  kept by the hashes of its subtrees.
+* `packager` first missed the manifest whose sections are read and written
+  in another order: it took the signed bytes from `Manifest::to_bytes`, as
+  the packager does. It now lays them out itself.
+* A reset that leaves the caches as they were is not in the table, and no
+  target can find it: a start erases them again, so no call shows the
+  difference. The defect of the table leaves them in both.
+
+## Runs
+
+These runs are of 24 December 2026, on Linux x86_64, with the device and
+host crates of commit `63cb857`, the targets as they are at the commit
+that added this file, and binaries built without a sanitizer. A worker is
+one libFuzzer process, which starts from the seeds.
+
+| Target | Workers, time | Runs | `cov` | `ft` | Corpus | Failures |
+|---|---|---|---|---|---|---|
+| `pager_host` | 2 × 30 min | 6,634,211 | 2,079 | 13,832 | 2,385 | none |
+| `pager_start` | 1 × 10 min | 8,626,421 | 892 | 3,620 | 703 | none |
+| `pager_layout` | 1 × 10 min | 1,162,154 | 1,109 | 6,171 | 952 | none |
+| `packager` | 1 × 10 min | 1,527,854 | 1,228 | 6,301 | 975 | none |
+| `wire` | 1 × 10 min | 30,990,275 | 430 | 1,023 | 158 | none |
+| `merkle` | 1 × 10 min | 906,469 | 807 | 4,825 | 605 | none |
+| `page_server` | 1 × 10 min | 1,692,843 | 830 | 4,509 | 1,008 | none |
+| `cpu` | 1 × 10 min | 36,173,519 | 208 | 1,464 | 1,096 | none |
+
+`cov` and `ft` are the edges and the features that libFuzzer counts in
+the whole binary, and the corpus is the number of inputs that a worker
+kept.
+
+`pager_host` started from the corpus of an earlier run of 2 × 30 minutes,
+before the last two edits of its host were added: 5,459,145 runs
+there, and no failure. The first run of `merkle` stopped after one second
+on a mistake of the target, not of the tree: see "A tree too large to
+hold" in `src/merkle.rs`. Its figures are those of the run after that was
+corrected. `cpu` has no seed.
+
+Every corpus was then run once under AddressSanitizer, which reported
+nothing.
+
+## Coverage
+
+`cargo +nightly fuzz coverage <target> corpus/<target>` measures a corpus
+if the nightly toolchain has the component `llvm-tools-preview`. The one
+used here did not: the command ran the corpus and stopped where it needs
+`llvm-profdata`. The corpora were measured on the stable toolchain, which
+had the tools, in `$(rustc --print sysroot)/lib/rustlib/<host>/bin`, with
+the `replay` example:
+
+```sh
+RUSTFLAGS="-C instrument-coverage" cargo build --release --example replay --target-dir target/cov
+LLVM_PROFILE_FILE=coverage/%p.profraw target/cov/release/examples/replay pager_host corpus/pager_host seeds/pager_host
+llvm-profdata merge -sparse coverage/*.profraw -o coverage/all.profdata
+llvm-cov report target/cov/release/examples/replay -instr-profile=coverage/all.profdata
+```
+
+What the seeds and the corpora of the runs above reach together, `cpu`
+left out:
+
+| File | Functions | Regions | Lines |
+|---|---|---|---|
+| `host/src/package.rs` | 12 of 13 | 130 of 147 | 114 of 127 |
+| `host/src/platform.rs` | 16 of 22 | 78 of 100 | 88 of 109 |
+| `host/src/server.rs` | 21 of 22 | 183 of 203 | 182 of 194 |
+| `host/src/test_keys.rs` | 3 of 3 | 12 of 12 | 9 of 9 |
+| `host/src/tree.rs` | 21 of 24 | 158 of 173 | 117 of 129 |
+| `src/merkle.rs` | 12 of 12 | 143 of 144 | 120 of 121 |
+| `src/pager.rs` | 45 of 47 | 676 of 718 | 566 of 581 |
+| `src/pager/cache.rs` | 14 of 14 | 92 of 98 | 85 of 88 |
+| `src/pager/keys.rs` | 9 of 9 | 46 of 46 | 47 of 47 |
+| `src/pager/sections.rs` | 14 of 14 | 82 of 83 | 76 of 77 |
+| `src/proof.rs` | 11 of 12 | 70 of 75 | 52 of 55 |
+| `src/wire.rs` | 13 of 14 | 59 of 70 | 51 of 59 |
+| `src/wire/manifest.rs` | 7 of 7 | 80 of 80 | 61 of 61 |
+| `src/wire/request.rs` | 19 of 19 | 140 of 147 | 121 of 121 |
+| `src/wire/response.rs` | 15 of 15 | 104 of 104 | 88 of 88 |
+
+In `src/pager.rs`, two functions are never called: the `Default` and the
+`Debug` of `Pager`. The regions that are not reached are:
+
+* the branches that end in `Inconsistent`, the wipe of the keys that are
+  not present after their derivation, the tree that a running pager does
+  not have, and the arms for the code section in what only the writeable
+  sections call. They are not reached without a fault, and no target
+  injects one;
+* `CounterExhausted`: one page would have to be committed 2^32 times in
+  one launch;
+* the six places where the platform reports a reply longer than the
+  buffer it was given. `SoftwarePlatform` turns such a reply into a
+  transport error, so the pager never sees the length. A platform of the
+  fuzz crate that reported it would reach them;
+* the conversion of a size to `usize`, which cannot fail where a `usize`
+  holds 32 bits.
+
+## In CI
+
+Two jobs would do.
+
+With the tests, on the stable toolchain: every seed through its target,
+without the fuzzer. It takes less than a second once the crate is built,
+and fails on 44 of the 46 defects of the table above.
+
+```sh
+for target in pager_host pager_start pager_layout packager wire merkle page_server; do
+    cargo run --release --manifest-path fuzz/Cargo.toml --example replay -- \
+        $target fuzz/seeds/$target
+done
+```
+
+On nightly, with `cargo-fuzz`: a minute of each target from the seeds,
+eight minutes in all, after a build that took 28 seconds here with eight
+jobs. In a first run of `pager_host` from the seeds alone, a minute
+reached 2,044 of the 2,060 edges that thirty minutes reached, and the
+fuzzer found the defects that the seeds let through in five seconds at
+most.
+
+```sh
+cargo install cargo-fuzz --locked
+cd fuzz
+while read target max_len; do
+    mkdir -p corpus/$target seeds/$target
+    cargo +nightly fuzz run -s none $target corpus/$target seeds/$target -- \
+        -max_total_time=60 -max_len=$max_len -rss_limit_mb=2048
+done <<EOF
+pager_host 1602
+pager_start 512
+pager_layout 512
+packager 512
+wire 1500
+merkle 1024
+page_server 1300
+cpu 4096
+EOF
+```
+
+The job should keep `fuzz/artifacts/` when it fails: the input is there.
