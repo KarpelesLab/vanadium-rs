@@ -298,7 +298,7 @@ impl MerkleTree {
 
         let leaf = hash_entry(platform, entry);
         let digest = proof_hash(platform, leaf, proof);
-        let ok = self.root.eq_bytes(&digest);
+        let ok = self.is_root(&digest);
 
         flow.grant(STEP_VERIFY, ok);
         ok
@@ -449,7 +449,7 @@ impl MerkleTree {
             //    current root.
             let leaf = hash_entry(platform, last);
             let digest = proof_hash(platform, leaf, proof);
-            let ok = self.root.eq_bytes(&digest);
+            let ok = self.is_root(&digest);
             gs_if!((ok) {
                 // 2. The new root: the subtree that the last entry closes
                 //    gets the new leaf as its right sibling, and the rest
@@ -507,6 +507,35 @@ impl MerkleTree {
         // one of them instead of to a comparison would hand that word to
         // its caller as the answer.
         self.root.verify();
+    }
+
+    /// Is `digest` the root of the tree?
+    ///
+    /// The comparison is made twice, and both must say yes. One
+    /// comparison is one call, whose `TRUE` nothing else stands behind:
+    /// a fault in it that makes it compare the root with the root (it
+    /// keeps the pointer to the other side in one place, A2), or that
+    /// leaves it for a neighbour that returns `TRUE` of other operands,
+    /// is an accepted proof. A fault is in one of the two calls.
+    ///
+    /// And the two answers must be the same word. The function that
+    /// makes a `SecBytes` out of bytes takes the two arguments of the
+    /// comparison, and is next to it in an image: a call that a fault
+    /// sends there makes the digest the root, and the request that is
+    /// refused now is accepted the next time (S2). What it returns is not
+    /// an answer, and the other call returns one.
+    ///
+    /// Nothing here, and nothing between here and the record of the
+    /// answer, tests the answer or asserts that something is true: both
+    /// load the constant `TRUE`, one bit of an instruction away from the
+    /// register of the answer (A1).
+    fn is_root(&self, digest: &Digest) -> GsBool {
+        let first = self.root.eq_bytes(digest);
+        let second = self.root.eq_bytes(digest);
+        SecU32::from(first.to_raw() ^ second.to_raw())
+            .gt(0)
+            .assert_false();
+        first & second
     }
 
     /// The last entry, decoded to be hashed.
