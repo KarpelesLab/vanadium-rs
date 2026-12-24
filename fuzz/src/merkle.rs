@@ -61,6 +61,13 @@
 //! against the full tree, with proofs of up to 31 nodes, at the sizes
 //! where a subtree closes and at the last size: `insert` must refuse at
 //! `u32::MAX` and accept, with the proof of the last entry, one below.
+//!
+//! Such a tree holds one entry many times, which the tree of a pager
+//! does not: "nothing here checks that an address is in the tree once".
+//! The same entry then has a proof for each of its places, and an update
+//! replaces the copy that the proof names. The session ends when the
+//! device accepts an update with another proof than the one of the last
+//! place, since the target only follows that one.
 
 use glitchshield::consts::ENUM_16;
 use glitchshield::{FlowSig, GsBool};
@@ -734,6 +741,14 @@ fn large(size: u32, seed: u8, input: &mut Input<'_>) {
                 );
                 if accepted {
                     assert_eq!(entry, tree.last, "a proof of another entry");
+                    // A tree of equal entries holds the last one at other
+                    // places too: where both halves of a subtree are the
+                    // same, a node on the other side proves a copy. The
+                    // device has replaced that copy, as it must, and the
+                    // target does not follow it there.
+                    if tamper::spelled(&proof, 0) != tree.proof() {
+                        return;
+                    }
                     tree.replace_last(new);
                 }
             }
