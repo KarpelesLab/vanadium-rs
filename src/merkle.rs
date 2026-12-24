@@ -381,6 +381,14 @@ impl MerkleTree {
 
         let empty = self.size.eq(0);
         gs_if!((empty) {
+            // This path asks for no proof, and `empty` hangs on one
+            // operand: the zero that `eq` is given. When the move that
+            // loads it is lost, the register holds what was there, the
+            // size itself after the check above, and a tree of any size is
+            // empty (A3). So it is decided a second time, by another
+            // comparison with another operand.
+            self.size.lt(1).assert_true();
+
             // The first entry: the tree is its leaf.
             let root = hash_entry(platform, entry);
             self.set_root(&root);
