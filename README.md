@@ -19,7 +19,9 @@ interpreter. See [Acknowledgements](#acknowledgements).
 **Work in progress, and not reviewed: do not protect anything with it
 yet.** The machine is there. It runs upstream's applications against
 upstream's host with, byte for byte, the requests that upstream's VM
-sends, and upstream's VM runs against the host of this repository. What
+sends, and upstream's VM runs against the host of this repository.
+Guests written with the Rust SDK of this repository and with upstream's
+C SDK run on it. What
 is not there yet: the measure of what the hardening is worth under
 injected faults for anything but the Merkle tree, and a review of the
 API.

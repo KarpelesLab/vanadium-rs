@@ -5,7 +5,7 @@ vanadium-rs is a Rust port of
 `dad78ec` (2026-08-09). This file says what is to be ported, in which
 order, and what "done" means for each step.
 
-Status: **milestones 0 to 6 are done: the VM runs upstream's applications against upstream's host, and upstream's VM runs against the host of this repository. 7 and 8 are in progress.**
+Status: **milestones 0 to 7 are done: the VM runs upstream's applications against upstream's host, upstream's VM runs against the host of this repository, and guests of the Rust SDK and of upstream's C SDK run on both. 8 and 9 are in progress.**
 
 | # | Milestone | State |
 |---|---|---|
@@ -16,7 +16,7 @@ Status: **milestones 0 to 6 are done: the VM runs upstream's applications agains
 | 4 | [Merkle anti-replay tree](#4-merkle-anti-replay-tree) | done |
 | 5 | [Streaming VM](#5-streaming-vm) | done |
 | 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | done |
-| 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | in progress |
+| 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | done |
 | 8 | [Fault-injection evidence](#8-fault-injection-evidence) | in progress |
 | 9 | [Towards 0.1](#9-towards-01) | in progress |
 
@@ -437,8 +437,13 @@ Verified, the VM of milestone 5 against both hosts:
       of the device. Plain: the permutation, the padding, and the loop
       over the pieces of a message, where a skipped piece changes the
       digest of the guest and nothing else.
-- [ ] A way for the embedder to register its own syscalls without forking
-      the dispatcher.
+- [x] A way for the embedder to register its own syscalls without forking
+      the dispatcher: the table is a slice that the embedder gives to
+      each run, upstream's calls (`Syscall::UPSTREAM`), its own, or both.
+      A handler is a plain function on the machine and the processor.
+      On the streaming VM it reaches the platform, which is where the
+      state of the embedder is (`Paged::platform_mut`); the flat machine
+      has no such place.
 - [x] Guest SDK in Rust for `riscv32imc-unknown-none-elf`: entry point,
       linker script, syscall wrappers, panic handler. Port of
       `mini-c-sdk`, in `sdk/`: the crate `vanadium-rs-sdk`, with example
@@ -455,12 +460,15 @@ Verified, the VM of milestone 5 against both hosts:
       (`vanadium-host run guest.elf -- vanadium-device`).
       The pages of the package are the bytes of the file: the linker
       script of the SDK lays a guest out in whole pages, and a file
-      that is not laid out so is refused. A package is made in memory
-      and served: there is no file format for one yet.
+      that is not laid out so, as a guest of upstream's C SDK, is
+      rounded out to pages with zeros (decision 10). A device that does
+      not end is given a limited time (`--timeout`, 300 s by default).
+      A package is made in memory and served: there is no file format
+      for one yet.
 
-Done when a guest written in Rust with the SDK, and one written in C with
-upstream's SDK, both hash a message with the syscall and send the digest
-to the host, and the digest is right.
+Done: a guest written in Rust with the SDK, and one written in C with
+upstream's SDK, both hash a message with the syscall on the VM of this
+crate and send the digest to the host, and the digest is right.
 
 Verified, for the system calls of this crate:
 
@@ -504,6 +512,21 @@ file and served by `PageServer`, gives on upstream's C streaming VM the
 output and the exit code that it gives on the flat machine of the
 runner (echo only with an empty message: see the receive of
 decision 9).
+
+On the VM of this crate, as a process (`vanadium-host run ... --
+vanadium-device`): every guest that a host can serve, 15 runs of the
+Rust guests, 6 of echo and 7 of the two C guests of upstream's SDK,
+gives the output and the exit code of upstream's test VM, the known
+Keccak-256 digests, the manifest and the signature that upstream's
+simulator makes of the same pages and, where upstream's streaming VM
+runs the guest, its output and its count of page requests and commits.
+Upstream's C VM, served the same packages, sends and ends the same.
+That is 75 comparisons in `sdk/tools/compare-upstream.sh`.
+
+Not done: a C guest that allocates (upstream's `_sbrk` puts its heap at
+an address that is in no section of a streaming application), and an
+ELF file with a read-only data segment of its own, which the packager
+refuses: the two C guests link without one.
 
 ## 8. Fault-injection evidence
 
@@ -643,6 +666,29 @@ published, and both are gated.
     allocation application 100 KiB by hand; the same application built
     with the SDK states them as a `static`, and gets upstream's layout.
     The default stack is upstream's (`0x7fff0000` to `0x80000000`).
+    **A file that is not laid out in pages is rounded out to pages with
+    zeros, and nothing is moved.** Upstream has no tool from an ELF file
+    to a streaming application: its test writes its specification by
+    hand, and its simulator takes whole pages. What upstream says of an
+    ELF file is what its test VM loads on flat memory: a segment is its
+    bytes in the file, then zeros up to its size in memory, at the
+    address of its header. The packager keeps that and adds only what
+    pages of 256 bytes force. A section is every page in which its
+    segment has a byte; a byte of these pages is the file's byte where
+    the file has one, and zero otherwise. The data pages with a byte of
+    the file are in the package and in the tree; the pages after them
+    are zeroed memory that the device creates when it is first touched.
+    What a guest gets beyond its file is the zeros that complete the
+    first and the last page of each segment: readable, and writeable
+    where they are data. Refused, each with its own error: code and data
+    that share a page (the page would be read-only, and the guest
+    stopped at a store to its own data, or writeable, and its code no
+    longer what was signed); data over or below the code; code that is
+    larger in memory than in the file; an entry point outside the code,
+    or odd; a segment with a byte in the last page of the address space.
+    For a file that is in whole pages nothing changes, and for the
+    others the manifest and its signature are those that upstream's
+    simulator makes of the same pages.
 11. **Crate layout: a workspace.** The published crate is the device
    side, `no_std`, with `glitchshield` as its only dependency. The
    reference platform, the packager and the page server are in `host/`,

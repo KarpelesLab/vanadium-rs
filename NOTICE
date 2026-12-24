@@ -178,13 +178,20 @@ In host/ (the crate vanadium-rs-host, which is not published):
   vm/tests/convertElf.py reads (vm/tests/elfdefs.h), and keeps its rule
   of one loadable segment for each value of the flags. The segments
   borrow the file, and a file that is not a static RV32 soft-float
-  executable is refused. The conversion to a specification is new:
-  upstream writes the specification of its one application by hand. The
+  executable is refused. The layout in pages is new: upstream writes the
+  specification of its one application by hand, and its simulator takes
+  whole pages. A segment keeps the address, the bytes and the zero fill
+  that vm/tests/vm.c gives it, and is rounded out with zeros to the
+  pages of 256 bytes in which it has a byte; a file whose code and data
+  would share a page is refused. The
   default stack is STACK_START and STACK_END of
   vm/tests/streaming/test_stream.c, and the default address of an absent
   data section is ALLOC_APP_DATA_ADDR of vm/tests/streaming/alloc_app.h.
 - host/src/pipe.rs: new; the framing of host/tools/upstream/vm.c of
-  this port, which stands in for vm/platforms/std/platform_io.c.
+  this port, which stands in for vm/platforms/std/platform_io.c. The
+  limit on the time of a device is new.
+- host/tests/elf_file/mod.rs (tests only): new; instruction encodings
+  written from the RISC-V specification.
 - host/src/upstream.rs: new; it runs host/tools/upstream/build.sh.
 - host/src/bin/vanadium-host.rs: new; the lines "Send" and "Exit" that
   it prints are those of upstream's test VM, vm/tests/vm.c, as
@@ -258,10 +265,15 @@ not published):
 - sdk/tools/compare-upstream.sh, from vm/tests/build.sh,
   vm/tests/streaming/Makefile, mini-c-sdk/risc-v/build.sh and
   mini-c-sdk/test/build.sh: their command lines, out of tree, for
-  RV32IMC.
+  RV32IMC; it also runs host/tools/upstream/build.sh.
 - sdk/tools/stream-vm/harness.c, from vm/tests/streaming/test_stream.c:
-  its launch sequence, for an ELF file. It includes and links upstream
-  sources from a checkout at build time and copies none.
+  its launch sequence, for an ELF file; with --pages the segments are
+  rounded out to pages as host/src/elf.rs does, which is new; the
+  manifest is read through the tamper hook of
+  vm/platforms/std/hsm_sim.h. It includes and links upstream sources
+  from a checkout at build time and copies none.
+- sdk/tools/c-guest/keccak.c: new; written against mini-c-sdk/ecall.h,
+  included from a checkout at build time; nothing is copied.
 
 The GlitchShield library that ph-vanadium contains is ported separately,
 as the glitchshield crate, which this port will use:

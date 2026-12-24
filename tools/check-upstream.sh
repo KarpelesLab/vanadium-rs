@@ -15,7 +15,8 @@
 # is written in it: everything is compiled in a temporary directory.
 # Needs a C compiler ($CC, or cc), rustfmt and cargo. The flat machine is
 # compared if the compiler builds 32-bit programs (-m32). The guests of sdk/
-# are compared too if there is a RISC-V GCC with newlib ($RISCV_PREFIX,
+# are compared too, on upstream's machines and on the streaming VM of
+# this repository, if there is a RISC-V GCC with newlib ($RISCV_PREFIX,
 # default riscv64-unknown-elf-) and the Rust target
 # riscv32imc-unknown-none-elf; without them that part is skipped.
 
@@ -85,7 +86,7 @@ else
     echo "skipped: ${CC:-cc} does not build 32-bit programs (-m32)"
 fi
 
-echo "== the guests of sdk/ on upstream's machines"
+echo "== the guests of sdk/ on upstream's machines and on the VM of this repository"
 riscv_gcc="${RISCV_PREFIX:-riscv64-unknown-elf-}gcc"
 riscv_lib=$(rustc --print target-libdir --target riscv32imc-unknown-none-elf 2>/dev/null || true)
 if ! command -v "$riscv_gcc" >/dev/null 2>&1; then
