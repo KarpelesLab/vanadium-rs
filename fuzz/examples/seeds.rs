@@ -15,15 +15,19 @@
 
 use std::path::Path;
 
+use vanadium_rs::cpu::reg;
+use vanadium_rs::ecall::number;
 use vanadium_rs::proof::Entry;
 use vanadium_rs::wire::{
     COMMIT_REQUEST_SIZE, CommitRequest, MAX_RESPONSE_SIZE, PageResponse, SendRequest, exit_request,
     fatal_request, manifest_request, page_request, recv_request, write_commit_response,
 };
+use vanadium_rs_fuzz::guest::{Program, Second, Shape};
 use vanadium_rs_fuzz::honest::{self, PlainHost};
 use vanadium_rs_fuzz::memory::{Layout, page_of, page_table};
 use vanadium_rs_fuzz::{
-    TARGETS, abort_on_glitch, merkle, packager, page_server, pager_host, pager_layout, pager_start,
+    TARGETS, abort_on_glitch, merkle, model, packager, page_server, pager_host, pager_layout,
+    pager_start, vm,
 };
 use vanadium_rs_host::package::Package;
 use vanadium_rs_host::tree::Tree;
@@ -308,6 +312,438 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("empty_tree", empty.bytes),
         ("lengths", lengths.bytes),
     ]
+}
+
+/// The first byte of a guest of `vm`: one slot in each
+/// cache, or three, two and two.
+const SMALL: u8 = 0;
+const LARGE: u8 = 1;
+/// The application: sections apart, sections that touch from address 0,
+/// and no initialized data.
+const APART: u8 = 0;
+const TOUCHING: u8 = 1 << 1;
+const EMPTY: u8 = 2 << 1;
+/// The entry point is two bytes after the start of the code.
+const SHIFTED: u8 = 1 << 3;
+
+/// The sections of the application whose sections are apart.
+const CODE: u32 = 0x0001_0000;
+const DATA: u32 = 0x0002_0000;
+const HEAP: u32 = 0x0002_0200;
+const STACK: u32 = 0x7fff_fc00;
+
+/// A guest that does what a small application does: prints, sends,
+/// computes with the host, keeps a word, and exits with a code.
+fn hello(program: &mut Program) {
+    program
+        .call(number::DEBUG, DATA + 0x10, Second::Value(32))
+        .call(number::SEND, DATA, Second::Value(64))
+        .value(reg::A0, 7)
+        .ecall(number::HOST_ADD)
+        .address(reg::S0, HEAP)
+        .store(2, reg::A0, reg::S0, 0)
+        .load(2, reg::A1, reg::S0, 0)
+        .call(number::SEND, HEAP, Second::Value(4))
+        .value(reg::A0, 42)
+        .ecall(number::EXIT);
+}
+
+/// Stores and loads of every width at the bounds of the pages of the
+/// data and of the stack, then a store over two pages.
+fn widths(program: &mut Program) {
+    program
+        .address(reg::S0, DATA + 0x100)
+        .address(reg::S1, STACK + 0x300)
+        .value(reg::A1, 0xffff_fffe)
+        .store(2, reg::A1, reg::S0, 0)
+        .store(1, reg::A1, reg::S0, 0xfe)
+        .store(0, reg::A1, reg::S0, 0xff)
+        .store(2, reg::A1, reg::S0, -4)
+        .store(2, reg::A1, reg::S1, 0xfc)
+        .store(1, reg::A1, reg::S1, -0x200)
+        .load(0, reg::A2, reg::S0, 0xff)
+        .load(3, reg::A3, reg::S0, 0xff)
+        .load(1, reg::A4, reg::S0, 0xfe)
+        .load(4, reg::A5, reg::S0, 0xfe)
+        .load(2, reg::T3, reg::S1, 0xfc)
+        .load(2, reg::T6, reg::S0, -0x100)
+        .address(reg::A3, CODE + 0x80)
+        .load(2, reg::T1, reg::A3, 0)
+        .call(number::SEND, DATA + 0xf0, Second::Value(0x120))
+        .store(2, reg::A1, reg::S0, 0xfe);
+}
+
+/// A loop that stores to five pages of the data and four of the stack,
+/// a loop that loads them back, and sends of what they hold: with one
+/// slot in each cache, every access of another page commits one.
+fn evictions(program: &mut Program) {
+    program
+        .address(reg::S0, DATA)
+        .address(reg::S1, STACK)
+        .value(reg::T1, 5)
+        // The loop: 16 bytes.
+        .store(2, reg::T1, reg::S0, 8)
+        .store(1, reg::T1, reg::S1, 0x42)
+        .advance(reg::S0, 16, 16)
+        .op_imm(0, reg::T1, reg::T1, -1)
+        .branch(1, reg::T1, reg::ZERO, -16)
+        .address(reg::S0, DATA)
+        .value(reg::T1, 5)
+        .load(2, reg::A2, reg::S0, 8)
+        .advance(reg::S0, 16, 16)
+        .op_imm(0, reg::T1, reg::T1, -1)
+        .branch(1, reg::T1, reg::ZERO, -12)
+        .address(reg::S1, STACK + 0x100)
+        .store(2, reg::A2, reg::S1, 0)
+        .address(reg::S1, STACK + 0x200)
+        .store(2, reg::A2, reg::S1, 0)
+        .call(number::SEND, DATA, Second::Value(512))
+        .call(number::SEND, STACK, Second::Value(400))
+        .call(number::SEND, DATA + 0x300, Second::Value(512))
+        .call(number::RECV, DATA + 0x80, Second::Value(600))
+        .call(number::SEND, DATA + 0x80, Second::Value(64))
+        .value(reg::A0, 3)
+        .ecall(number::EXIT);
+}
+
+/// A hash of messages of every size around a block, its digest sent,
+/// then a second end of the same hash.
+fn keccak(program: &mut Program) {
+    let (context, digest) = (HEAP, HEAP + 0x1c0);
+    program.call(number::KECCAK256_INIT, context, Second::Value(0));
+    for size in [0, 1, 135, 136, 137, 400] {
+        program.update(context, DATA + 0x30, size);
+    }
+    program
+        .call(number::KECCAK256_FINAL, context, Second::Address(digest))
+        .call(number::SEND, digest, Second::Value(32))
+        .update(context, CODE, 272)
+        .call(
+            number::KECCAK256_FINAL,
+            context,
+            Second::Address(STACK + 0xf0),
+        )
+        .call(number::SEND, STACK + 0xf0, Second::Value(32))
+        // The hash of no byte, in a context that is over two pages of
+        // the stack.
+        .call(number::KECCAK256_INIT, STACK + 0x180, Second::Value(0))
+        .call(
+            number::KECCAK256_FINAL,
+            STACK + 0x180,
+            Second::Address(digest),
+        )
+        .call(number::SEND, digest, Second::Value(32))
+        .call(number::SEND, context, Second::Value(400));
+}
+
+/// A context that the guest writes itself: every value of the state and
+/// of the block is data, and 135 waiting bytes are one less than a
+/// block. Then the context that `spoil` makes of it, and a call that
+/// must refuse it.
+fn context(program: &mut Program, spoil: (u8, bool, u32), then: u32) {
+    let (context, digest) = (HEAP, DATA + 0x40);
+    program
+        .call(number::KECCAK256_INIT, context, Second::Value(0))
+        .update(context, DATA, 7)
+        .poke(context, 5, false, 0xffff_fffe)
+        .poke(context, 4, false, 0x8000_0000)
+        .poke(context, 0, false, 135)
+        .update(context, DATA, 1)
+        .call(number::KECCAK256_FINAL, context, Second::Address(digest))
+        .call(number::SEND, digest, Second::Value(32))
+        .call(number::SEND, context, Second::Value(400))
+        .poke(context, spoil.0, spoil.1, spoil.2);
+    match then {
+        number::KECCAK256_UPDATE => program.update(context, DATA, 1),
+        _ => program.call(then, context, Second::Address(digest)),
+    };
+}
+
+/// Sends of every size up to the largest, a send of no byte at an
+/// address that is in no section, and a send of one byte too many.
+fn sends(program: &mut Program) {
+    for size in [1, 511, 512] {
+        program.call(number::SEND, DATA + 0x7f, Second::Value(size));
+    }
+    program
+        .call(number::SEND, CODE + 0x500, Second::Value(256))
+        .call(number::SEND, 0, Second::Value(0))
+        .call(number::SEND, DATA, Second::Value(513));
+}
+
+/// Receives of every size, into the data, the stack and the code, and
+/// over the end of the data: what came is sent back.
+fn receives(program: &mut Program) {
+    program
+        .call(number::RECV, DATA + 0x10, Second::Value(100))
+        .call(number::SEND, DATA, Second::Value(128))
+        .call(number::RECV, HEAP + 0x20, Second::Value(300))
+        .call(number::RECV, STACK + 0x10, Second::Value(4096))
+        .call(number::RECV, STACK + 0x10, Second::Value(64))
+        .call(number::RECV, DATA, Second::Value(0))
+        .call(number::RECV, DATA + 0x80, Second::Value(1))
+        .call(number::RECV, DATA, Second::Value(1349))
+        .call(number::RECV, DATA, Second::Value(1350))
+        .call(number::SEND, DATA + 0x300, Second::Value(512))
+        .call(number::RECV, CODE + 0x100, Second::Value(64))
+        .store(2, reg::A0, reg::SP, 0)
+        .call(number::RECV, DATA + 0x480, Second::Value(512))
+        .store(2, reg::A0, reg::SP, 4)
+        .call(number::SEND, DATA + 0x400, Second::Value(256))
+        .call(number::RECV, 0xffff_ff00, Second::Value(0xffff_ffff))
+        .call(number::SEND, STACK + 0x3f0, Second::Value(16));
+}
+
+/// Reverses of one byte, of two, of an odd and an even number of rounds
+/// and of the whole data, then one of a byte too many.
+fn reverses(program: &mut Program) {
+    for (at, size) in [
+        (0, 1),
+        (1, 2),
+        (0x10, 129),
+        (0x80, 128),
+        (0xff, 65),
+        (0, 1279),
+    ] {
+        program.call(number::REVERSE, DATA + at, Second::Value(size));
+    }
+    program
+        .call(number::REVERSE, STACK + 0x100, Second::Value(512))
+        .call(number::SEND, DATA, Second::Value(512))
+        .call(number::SEND, DATA + 0x300, Second::Value(512))
+        .call(number::REVERSE, DATA, Second::Value(4097));
+}
+
+/// Debug texts of every size up to the largest, then one byte too many.
+fn texts(program: &mut Program) {
+    for size in [1, 100, 1023] {
+        program.call(number::DEBUG, DATA + 0xf0, Second::Value(size));
+    }
+    program
+        .call(number::DEBUG, CODE, Second::Value(256))
+        .call(number::DEBUG, 0, Second::Value(0))
+        .call(number::DEBUG, DATA, Second::Value(1024));
+}
+
+/// The sections that touch: buffers over the code and the data, over
+/// the data and the stack, and a context over both.
+fn touching(program: &mut Program) {
+    let (data, stack) = (0x600, 0xb00);
+    program
+        .call(number::SEND, data - 0x40, Second::Value(200))
+        .call(number::REVERSE, stack - 0x80, Second::Value(256))
+        .call(number::KECCAK256_INIT, stack - 0x100, Second::Value(0))
+        .update(stack - 0x100, data - 0x20, 64)
+        .call(
+            number::KECCAK256_FINAL,
+            stack - 0x100,
+            Second::Address(stack - 0x10),
+        )
+        .call(number::SEND, stack - 0x10, Second::Value(32))
+        .call(number::RECV, stack - 0x20, Second::Value(64))
+        .call(number::DEBUG, data - 1, Second::Value(2))
+        .address(reg::S0, 0)
+        .load(2, reg::A2, reg::S0, 0)
+        .address(reg::S1, stack)
+        .store(2, reg::A2, reg::S1, 0)
+        .load(2, reg::A3, reg::S1, -4)
+        .call(number::RECV, data - 0x10, Second::Value(64))
+        .call(number::SEND, stack + 0x3e0, Second::Value(32));
+}
+
+/// No initialized data: the first commits are of pages that the tree
+/// does not have. Then a load in the page that the start of the stack
+/// cuts, which is not of the stack.
+fn empty(program: &mut Program) {
+    let (data, stack) = (0x8000_0000, 0xffff_fc00);
+    program
+        .address(reg::S0, data)
+        .address(reg::S1, stack)
+        .value(reg::A1, 0x1_0000)
+        .store(2, reg::A1, reg::S0, 0)
+        .store(2, reg::A1, reg::S0, 0x100)
+        .store(2, reg::A1, reg::S1, 0)
+        .store(2, reg::A1, reg::S0, 0x1fc)
+        .store(2, reg::A1, reg::S1, 0x1fc)
+        .load(2, reg::A2, reg::S0, 0)
+        .load(2, reg::A3, reg::S0, 0x100)
+        .call(number::SEND, data, Second::Value(512))
+        .call(number::RECV, data + 0x300, Second::Value(200))
+        .call(number::SEND, stack, Second::Value(512))
+        .load(2, reg::A4, reg::S1, -0x80);
+}
+
+/// Twelve calls, with the entry point two bytes into the code: an
+/// instruction lies over the first two pages of the code, and one slot
+/// of the cache serves its two halves.
+fn straddle(program: &mut Program) {
+    for _ in 0..12 {
+        program.call(number::HOST_ADD, DATA, Second::Value(1));
+    }
+    program
+        .address(reg::S0, CODE + 0xfc)
+        .load(2, reg::A1, reg::S0, 0)
+        .load(1, reg::A2, reg::S0, 4)
+        .call(number::SEND, CODE + 0xf0, Second::Value(32));
+}
+
+/// Guests that are stopped by their first instruction, or nearly.
+fn stops() -> Vec<(&'static str, Vec<u8>)> {
+    let guest = |build: &dyn Fn(&mut Program)| {
+        let mut program = Program::new(Shape(LARGE | APART));
+        build(&mut program);
+        program.input(&[LARGE | APART, 1, 0, 3])
+    };
+    vec![
+        (
+            "illegal",
+            guest(&|program| {
+                program.raw(0xffff_ffff);
+            }),
+        ),
+        (
+            "breakpoint",
+            guest(&|program| {
+                program.raw(0x0010_0073);
+            }),
+        ),
+        (
+            "short_breakpoint",
+            guest(&|program| {
+                program.halves(0x0001, 0x9002);
+            }),
+        ),
+        (
+            "unknown_call",
+            guest(&|program| {
+                program.ecall(13);
+            }),
+        ),
+        (
+            "jump_to_data",
+            guest(&|program| {
+                program.address(reg::S0, DATA).jump(3, false, reg::S0, 0);
+            }),
+        ),
+        (
+            "jump_past_code",
+            guest(&|program| {
+                program
+                    .address(reg::S0, CODE + 0x5fe)
+                    .jump(4, false, reg::S0, 0);
+            }),
+        ),
+        (
+            "store_to_code",
+            guest(&|program| {
+                program.address(reg::S0, CODE).store(2, reg::A0, reg::S0, 0);
+            }),
+        ),
+        (
+            "load_nowhere",
+            guest(&|program| {
+                program
+                    .address(reg::S0, 0xffff_ff00)
+                    .load(0, reg::A0, reg::S0, 0xff);
+            }),
+        ),
+        (
+            "reverse_nothing",
+            guest(&|program| {
+                program.call(number::REVERSE, DATA, Second::Value(0));
+            }),
+        ),
+        (
+            "reverse_code",
+            guest(&|program| {
+                program.call(number::REVERSE, CODE + 0x5c0, Second::Value(200));
+            }),
+        ),
+        (
+            "hash_past_memory",
+            guest(&|program| {
+                program
+                    .call(number::KECCAK256_INIT, DATA, Second::Value(0))
+                    .update(DATA, 0xffff_ff00, 512);
+            }),
+        ),
+        // A loop that does not end: the run is cut, and goes on.
+        (
+            "spin",
+            guest(&|program| {
+                program.raw(0x0000_006f);
+            }),
+        ),
+    ]
+}
+
+/// A loop that does not end, and stores to two pages of the data in
+/// turn: with one slot in each cache, every store commits a page and
+/// asks for the other one.
+fn grind(program: &mut Program) {
+    program
+        .address(reg::S0, DATA + 0x100)
+        .store(2, reg::S0, reg::S0, 0)
+        .store(2, reg::S0, reg::S0, -0x100)
+        .jump(0, false, reg::S0, -8);
+}
+
+/// The guests of `vm`, each with its first byte, how
+/// the host answers its receives, and its name.
+#[allow(clippy::type_complexity)]
+fn guests() -> Vec<(&'static str, u8, u8, Box<dyn Fn(&mut Program)>)> {
+    let spoiled =
+        |spoil, then| Box::new(move |program: &mut Program| context(program, spoil, then));
+    vec![
+        ("hello", LARGE | APART, 0, Box::new(hello)),
+        ("widths", LARGE | APART, 0, Box::new(widths)),
+        ("evictions", SMALL | APART, 0, Box::new(evictions)),
+        ("keccak", SMALL | APART, 0, Box::new(keccak)),
+        (
+            "context_rest",
+            LARGE | APART,
+            0,
+            spoiled((0, false, 136), number::KECCAK256_UPDATE),
+        ),
+        (
+            "context_block_size",
+            LARGE | APART,
+            0,
+            spoiled((1, false, 137), number::KECCAK256_FINAL),
+        ),
+        (
+            "context_tail",
+            LARGE | APART,
+            0,
+            spoiled((3, true, 1), number::KECCAK256_FINAL),
+        ),
+        ("sends", LARGE | APART, 0, Box::new(sends)),
+        ("receives", SMALL | APART, 0b1110_0100, Box::new(receives)),
+        ("reverses", SMALL | APART, 0, Box::new(reverses)),
+        ("texts", LARGE | APART, 0, Box::new(texts)),
+        ("touching", LARGE | TOUCHING, 0, Box::new(touching)),
+        (
+            "touching_shifted",
+            SMALL | TOUCHING | SHIFTED,
+            0b0100_0100,
+            Box::new(touching),
+        ),
+        ("empty_tree", SMALL | EMPTY, 0, Box::new(empty)),
+        ("straddle", SMALL | APART | SHIFTED, 0, Box::new(straddle)),
+        ("grind", SMALL | APART, 0, Box::new(grind)),
+    ]
+}
+
+fn vm_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let mut seeds = stops();
+    for (index, (name, shape, feed, build)) in guests().into_iter().enumerate() {
+        let mut program = Program::new(Shape(shape));
+        build(&mut program);
+        // One guest in two runs its second launch in one slice.
+        let slices = (index % 2 * (index + 4)) as u8;
+        seeds.push((name, program.input(&[shape, 0x5e, feed, slices])));
+    }
+    seeds
 }
 
 /// The operations of an honest session, on the pages of `table`.
@@ -751,9 +1187,32 @@ fn page_server_seeds() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The hash of the model is Keccak-256: the digests of no byte and of
+/// `abc`, as everyone computes them.
+fn check_model() {
+    let digest = |message: &[u8]| {
+        let bytes = model::keccak256(message);
+        bytes.map(|byte| format!("{byte:02x}")).concat()
+    };
+    assert_eq!(
+        digest(b""),
+        "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+    );
+    assert_eq!(
+        digest(b"abc"),
+        "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"
+    );
+    // More than a block.
+    assert_eq!(
+        digest(&[b'a'; 200]),
+        "96ea54061def936c4be90b518992fdc6f12f535068a256229aca54267b4d084d"
+    );
+}
+
 fn main() -> std::io::Result<()> {
     let directory = std::env::args().nth(1).unwrap_or_else(|| "seeds".into());
     abort_on_glitch();
+    check_model();
     let seeds = [
         ("pager_host", pager_host_seeds()),
         ("pager_layout", pager_layout_seeds()),
@@ -762,6 +1221,7 @@ fn main() -> std::io::Result<()> {
         ("merkle", merkle_seeds()),
         ("wire", wire_seeds()),
         ("page_server", page_server_seeds()),
+        ("vm", vm_seeds()),
     ];
     for (target, seeds) in seeds {
         let (_, run) = TARGETS
@@ -782,6 +1242,9 @@ fn main() -> std::io::Result<()> {
             }
             if target == "packager" {
                 println!("  {:?}", packager::run_with_stats(&bytes));
+            }
+            if target == "vm" {
+                println!("  {:?}", vm::run_with_stats(&bytes));
             }
             std::fs::write(directory.join(name), bytes)?;
         }
