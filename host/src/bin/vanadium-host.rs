@@ -29,15 +29,28 @@
 //! vanadium-host run guest.elf --message input.bin -- <directory>/vm
 //! ```
 //!
+//! `vanadium-device`, the other tool of this package, is the VM of this
+//! repository as such a program:
+//!
+//! ```text
+//! vanadium-host run guest.elf --message input.bin -- vanadium-device
+//! ```
+//!
 //! The standard output then has what the guest sent, as one line
 //! `Send <size>` and one of hexadecimal, and `Exit <code>` if the guest
 //! exited: what upstream's test VM prints. The standard error has what
 //! the device writes there, and the traffic.
 //!
+//! The device has five minutes to end, or what `--timeout` says: after
+//! that it is killed, and the run has failed.
+//!
 //! The status is 0 if the guest exited and the device agrees on its
-//! code, 1 if the device refused the application, stopped the guest or
-//! failed, and 2 if the command line is wrong or the file is not an
-//! application.
+//! code, 1 if the device refused the application, stopped the guest,
+//! failed or did not end in time, and 2 if the command line is wrong or
+//! the file is not an application.
+//!
+//! The file need not be laid out in pages of 256 bytes: see
+//! [`vanadium_rs_host::elf`] for the pages that a file becomes.
 //!
 //! There is no package file: a package lives for one command.
 
@@ -46,6 +59,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::wire::{MANIFEST_NAME_SIZE, MANIFEST_VERSION_STRING_SIZE, Section};
@@ -79,8 +93,10 @@ options of run:
   --feed <file>             bytes for the guest to receive
   --message <file>          the same, after their length on 4 bytes,
                             big-endian
+  --timeout <seconds>       time that the device has to end, after which
+                            it is killed; 0 for no limit (default: 300)
 
-Addresses and sizes are decimal, or hexadecimal after 0x.
+Addresses, sizes and seconds are decimal, or hexadecimal after 0x.
 ";
 
 /// Why the tool stops, and with which status.
@@ -89,8 +105,8 @@ enum Failure {
     Usage(String),
     /// A file cannot be read, or is not an application: status 2.
     File(String),
-    /// The device refused the application, stopped the guest or failed:
-    /// status 1.
+    /// The device refused the application, stopped the guest, failed or
+    /// did not end in time: status 1.
     Run(String),
 }
 
@@ -112,11 +128,14 @@ struct Arguments {
     /// What the guest is given to receive: each file, and whether its
     /// length comes first.
     feeds: Vec<(PathBuf, bool)>,
+    /// The time that the device has to end. `None` for no limit.
+    timeout: Option<Duration>,
     /// The device and its arguments, after `--`.
     device: Vec<OsString>,
 }
 
-/// An address or a size: decimal, or hexadecimal after `0x`.
+/// An address, a size or a number of seconds: decimal, or hexadecimal
+/// after `0x`.
 fn number(option: &str, text: &OsStr) -> Result<u32, Failure> {
     let parsed = text.to_str().and_then(|text| {
         match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -161,6 +180,7 @@ impl Arguments {
             heap_size: defaults.heap_size,
             data_start: defaults.data_start,
             feeds: Vec::new(),
+            timeout: Some(pipe::DEFAULT_TIMEOUT),
             device: Vec::new(),
         };
         let mut elf = None;
@@ -194,6 +214,12 @@ impl Arguments {
                 "--data-start" => parsed.data_start = number(name, &value()?)?,
                 "--feed" if run => parsed.feeds.push((value()?.into(), false)),
                 "--message" if run => parsed.feeds.push((value()?.into(), true)),
+                "--timeout" if run => {
+                    let seconds = number(name, &value()?)?;
+                    // No time at all is no limit, not a run that cannot
+                    // start.
+                    parsed.timeout = (seconds != 0).then(|| Duration::from_secs(seconds.into()));
+                }
                 _ => return Err(Failure::usage(format!("unknown option {name}"))),
             }
         }
@@ -338,7 +364,7 @@ fn run(arguments: &Arguments) -> Result<(), Failure> {
     device
         .args(device_arguments)
         .arg(pipe::hex(server.signature()));
-    let outcome = pipe::run(&mut device, &mut server)
+    let outcome = pipe::run_within(&mut device, &mut server, arguments.timeout)
         .map_err(|error| Failure::Run(format!("{}: {error}", program.to_string_lossy())))?;
 
     // What the guest gave, whatever became of the device.
@@ -416,4 +442,5 @@ const _: () = {
     assert!(version.len() == 3 && version[0] == b'0' && version[1] == b'.' && version[2] == b'1');
     assert!(elf::DEFAULT_STACK_START == 0x7fff_0000 && elf::DEFAULT_STACK_END == 0x8000_0000);
     assert!(elf::DEFAULT_HEAP_SIZE == 0 && elf::DEFAULT_DATA_START == 0x2_0000);
+    assert!(pipe::DEFAULT_TIMEOUT.as_secs() == 300 && pipe::DEFAULT_TIMEOUT.subsec_nanos() == 0);
 };

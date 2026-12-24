@@ -17,7 +17,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use elf_file::{guest, guest_without_data};
+use elf_file::{Loaded, PageGuest, file_of, guest, guest_without_data};
 use vanadium_rs_host::elf::{self, Options};
 use vanadium_rs_host::pipe::hex;
 
@@ -272,6 +272,18 @@ fn a_wrong_command_line_is_refused() {
         refused(&["info", path, "--feed", path]),
         "unknown option --feed"
     );
+    assert_eq!(
+        refused(&["info", path, "--timeout", "1"]),
+        "unknown option --timeout"
+    );
+    assert_eq!(
+        refused(&["run", path, "--timeout", "soon", "--", "vm"]),
+        "--timeout: soon is not a 32-bit number"
+    );
+    assert_eq!(
+        refused(&["run", path, "--timeout"]),
+        "--timeout needs a value"
+    );
     assert_eq!(refused(&["run", path]), "no device: it comes after --");
     assert_eq!(
         refused(&["run", path, "--"]),
@@ -297,6 +309,7 @@ fn help_prints_the_usage() {
             "{usage}"
         );
         assert!(usage.contains("public test key"), "{usage}");
+        assert!(usage.contains("--timeout <seconds>"), "{usage}");
         assert_eq!(text(&output.stderr), "");
     }
 }
@@ -509,6 +522,53 @@ mod with_a_shell {
         assert!(error.starts_with("vanadium-host: not a frame"), "{error}");
     }
 
+    /// A device that never answers is killed when its time is over, and
+    /// the tool says so: it does not wait for ever.
+    #[test]
+    fn a_device_that_never_answers_is_stopped() {
+        use std::time::{Duration, Instant};
+
+        // The device writes its process identifier, and sleeps for
+        // longer than any test.
+        let script = "echo $$ >&2\nexec sleep 600\n";
+        let started = Instant::now();
+        let output = run("timeout", &["--timeout", "1"].map(OsStr::new), script);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(300), "{elapsed:?}");
+
+        let errors = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{errors}");
+        assert_eq!(text(&output.stdout), "");
+        let (pid, error) = errors.split_once('\n').unwrap();
+        assert!(
+            error.starts_with("vanadium-host: the device did not end within 1s: it was killed ("),
+            "{error}"
+        );
+        // The device is no more.
+        let alive = Command::new("sh")
+            .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+            .status()
+            .unwrap();
+        assert!(!alive.success(), "the process {pid} is still there");
+
+        // What the guest gave before is printed all the same.
+        let script = [
+            &exchange(&send_request(b"hi"), 4, ">/dev/null")[..],
+            "exec sleep 600\n",
+        ]
+        .concat();
+        let output = run("timeout", &["--timeout", "0x1"].map(OsStr::new), &script);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(text(&output.stdout), "Send 2 \n6869\n");
+
+        // No limit, for a device that ends.
+        let script = [exchange(&exit_request(3), 4, ">/dev/null"), last(1, 3)].concat();
+        let output = run("timeout", &["--timeout", "0"].map(OsStr::new), &script);
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), "Exit 3\n");
+    }
+
     /// An exit code is printed as upstream's test VM prints it: signed.
     #[test]
     fn a_negative_exit_code() {
@@ -549,6 +609,91 @@ fn run_serves_the_device_of_this_repository() {
             "vanadium-host: verdict 7, 1 page requests, 0 page commits\n"
         );
     }
+}
+
+/// A guest that is not laid out in pages, on the device of this
+/// repository: its code and its data start and end inside pages, and it
+/// reads and writes the zeros that complete them.
+#[test]
+fn run_serves_a_guest_that_is_not_laid_out_in_pages() {
+    let device = OsStr::new(env!("CARGO_BIN_EXE_vanadium-device"));
+    let path = write("pages", "guest.elf", &PageGuest::file());
+
+    let fields = fields(&tool(&[OsStr::new("info"), path.as_os_str()]));
+    assert_eq!(fields["entry"], "0x000100ba");
+    assert_eq!(fields["code"], "0x00010000..0x00010200  2 pages");
+    assert_eq!(
+        fields["data"],
+        "0x00011100..0x00011500  2 pages initialized, 2 pages zeroed"
+    );
+    assert_eq!(fields["pages"], "4 provisioned (2 code, 2 data)");
+
+    let output = tool(&[
+        OsStr::new("run"),
+        path.as_os_str(),
+        OsStr::new("--"),
+        device,
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{errors}");
+    assert_eq!(
+        text(&output.stdout),
+        format!(
+            "Send 8 \n{}\nExit {}\n",
+            hex(&PageGuest::SENT),
+            PageGuest::EXIT_CODE
+        )
+    );
+    assert_eq!(
+        errors,
+        "vanadium-host: verdict 84, 4 page requests, 2 page commits\n"
+    );
+
+    // With its data in the last page of its code, the file is refused.
+    let [code, data] = PageGuest::segments();
+    let shared = Loaded {
+        addr: 0x1_01e0,
+        ..data
+    };
+    let path = write(
+        "pages",
+        "shared.elf",
+        &file_of(PageGuest::ENTRY, &[code, shared]),
+    );
+    assert_eq!(
+        refused(&[OsStr::new("info"), path.as_os_str()]),
+        format!(
+            "{}: the data segment starts in a page of the code segment: \
+             a page of 256 bytes is either read-only or writable",
+            path.display()
+        )
+    );
+}
+
+/// A guest that does not end, on the device of this repository: one
+/// instruction that jumps to itself. The device runs it until the host
+/// stops waiting, and is killed.
+#[test]
+fn a_guest_that_does_not_end_is_stopped_with_its_device() {
+    let device = OsStr::new(env!("CARGO_BIN_EXE_vanadium-device"));
+    // jal x0, 0
+    let code = Loaded::code(0x1_0000, 0x0000_006f_u32.to_le_bytes().to_vec());
+    let path = write("loop", "guest.elf", &file_of(0x1_0000, &[code]));
+    let output = tool(&[
+        OsStr::new("run"),
+        path.as_os_str(),
+        OsStr::new("--timeout"),
+        OsStr::new("1"),
+        OsStr::new("--"),
+        device,
+    ]);
+    let errors = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        errors.starts_with("vanadium-host: the device did not end within 1s: it was killed"),
+        "{errors}"
+    );
 }
 
 /// The device takes one argument, the signature in hexadecimal, and
