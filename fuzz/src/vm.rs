@@ -39,7 +39,8 @@
 //! * the text of the debug calls is the model's.
 //!
 //! The flat machine gives the model's verdict, registers, output and
-//! debug text too, as far as it is compared.
+//! debug text too, as far as it is compared, and its sections then hold
+//! the memory of the model.
 //!
 //! And whatever the guest does:
 //!
@@ -726,6 +727,21 @@ fn flat_agrees(guest: &Guest, steps: u32) {
     let exited = matches!(model.outcome(), Outcome::Exit(_));
     assert_eq!(decided(verdict.exited()), exited);
     assert!(same_flow(&flow, &flow_after(&[(STEP_EXIT, exited)])));
+
+    // The sections are the target's: what the flat machine left in them
+    // is the memory of the model.
+    if model.flat_memory() {
+        let [_, data, stack] = image.view.sections;
+        for ((base, _), bytes) in [(data, &image.data), (stack, &image.stack)] {
+            for (index, held) in bytes.as_chunks().0.iter().enumerate() {
+                let page = base + (index * PAGE_SIZE) as u32;
+                assert!(
+                    model.memory().page(page) == *held,
+                    "the page at {page:#x} of the flat machine"
+                );
+            }
+        }
+    }
 }
 
 /// Counts of what a run did: for the seeds and the report, not for the

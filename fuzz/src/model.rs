@@ -53,6 +53,12 @@
 //! * a receive that the host does not answer with exactly the bytes
 //!   asked for, or whose destination is not all writeable: the flat
 //!   machine gives all or nothing, and keeps what it did not give.
+//!
+//! One more difference does not change what a guest computes: a buffer
+//! that is refused at its second page or later is written up to that
+//! page on the paged memory, and not at all on the flat one. The guest is
+//! stopped on both; [`Model::flat_memory`] says that their memories are
+//! not to be compared any more.
 
 use std::collections::HashMap;
 
@@ -211,6 +217,9 @@ struct Machine {
     access: Access,
     flat: FlatView,
     flat_until: Option<u32>,
+    /// The memory of the flat machine is this one: no buffer was written
+    /// in part before a page that is refused.
+    flat_memory: bool,
     /// What each page that was written held, since the last call of
     /// [`Model::forget_versions`]: first what it held before.
     versions: HashMap<u32, Vec<[u8; PAGE_SIZE]>>,
@@ -289,6 +298,10 @@ impl Machine {
     fn write_pages(&mut self, addr: u32, bytes: &[u8]) -> Result<(), PagerError> {
         let plan = self.memory.plan(addr, bytes.len(), true);
         self.work += plan.spans.len() as u32;
+        if plan.outcome.is_err() && plan.allowed > 0 {
+            // The flat machine refuses the buffer as a whole.
+            self.flat_memory = false;
+        }
         for span in plan.spans.iter().take(plan.allowed) {
             self.version(span.page);
         }
@@ -659,6 +672,7 @@ impl Model {
                 access: Access::None,
                 flat: FlatView::of(&guest.layout),
                 flat_until: None,
+                flat_memory: true,
                 versions: HashMap::new(),
             },
             last: Step::default(),
@@ -704,6 +718,13 @@ impl Model {
     /// end.
     pub fn flat_until(&self) -> Option<u32> {
         self.machine.flat_until
+    }
+
+    /// Is guest memory what the flat machine has, as far as the two are
+    /// compared? Not once a buffer was written up to a page that is
+    /// refused: the flat machine writes nothing of it.
+    pub fn flat_memory(&self) -> bool {
+        self.machine.flat_memory
     }
 
     /// Guest memory.
