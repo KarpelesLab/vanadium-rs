@@ -59,6 +59,13 @@ impl Hosted {
         }
     }
 
+    /// The platform of the session reports the length that the host
+    /// claims.
+    fn any_length(mut self) -> Self {
+        self.bytes[0] |= pager_host::ANY_LENGTH;
+        self
+    }
+
     fn op(&mut self, op: u8, addr: u32, arg: u16, (at, action, a, b): Edit) -> &mut Self {
         let operation = pager_host::Operation {
             op,
@@ -265,6 +272,30 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         .op(STORE_WORD, 0x8000_0100, 1, (2, 12, 0, 0))
         .op(FETCH, 0x41fe, 0, HONEST);
 
+    // A platform that reports the length that the host claims, and a
+    // reply that is longer than the buffer of the device to each kind of
+    // exchange: the manifest, a page, the commit of a page that the tree
+    // has, the commit that creates the second page of the heap, a
+    // receive, a send and the two notices. The lengths are the reply's
+    // own and the three larger ones.
+    let mut lengths = Hosted::new(0, 0).any_length();
+    lengths
+        .op(RESTART, 0, 0, (1, 15, 0, 0))
+        .op(RESTART, 0, 0, (1, 15, 0, 3))
+        .op(RESTART, 0, 0, HONEST)
+        .op(FETCH, code, 0, (1, 15, 0, 1))
+        .op(LOAD_WORD, a, 0, (1, 15, 3, 2))
+        .op(STORE_WORD, a, 1, HONEST)
+        .op(LOAD_WORD, b, 0, (1, 15, 0, 3))
+        .op(RESTART, 0, 0, HONEST)
+        .op(STORE_WORD, heap + 0x200, 4, (2, 15, 0, 0))
+        .op(RESTART, 0, 0, HONEST)
+        .op(RECEIVE, a, 100, (1, 15, 0, 1))
+        .op(SEND, a, 100, (1, 15, 0, 2))
+        .op(NOTICE, 0, 0, (1, 15, 0, 3))
+        .op(NOTICE | 0x10, 0, 0, (1, 15, 9, 0))
+        .op(LOAD_WORD, a, 0, HONEST);
+
     vec![
         ("honest", honest.bytes),
         ("evictions", evictions.bytes),
@@ -275,6 +306,7 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("halfway", halfway.bytes),
         ("adjacent", adjacent.bytes),
         ("empty_tree", empty.bytes),
+        ("lengths", lengths.bytes),
     ]
 }
 

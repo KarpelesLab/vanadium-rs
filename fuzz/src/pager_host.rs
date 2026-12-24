@@ -14,32 +14,15 @@
 //! store of each width, buffer read and write, send, receive, the notices
 //! of the end of a run, a reset followed by a new start) and, for each,
 //! what the host does to the reply of one of its exchanges: see
-//! [`Operation`] and [`Host::tampered`].
+//! [`Operation`] and [`Dishonest::tampered`].
 //!
 //! # What is checked
 //!
 //! A model ([`Memory`]) holds what guest memory must contain. For every
 //! exchange the target works out, from the documentation of the pager and
 //! without its state, whether the reply that the host delivered must be
-//! accepted, and with which error it must be refused otherwise:
-//!
-//! * a transport error is `Transport`;
-//! * a reply that does not have the form of the reply to its request is
-//!   `Response`;
-//! * a page whose MAC is not right for its data, the address asked and its
-//!   counter is `Mac`. The target has the keys of the launch for this: the
-//!   random source of the platform is deterministic, and a copy of it
-//!   gives the same bytes;
-//! * a page of the code that is authentic at a counter that is not 0 is
-//!   `Counter`. No host can make one: the target forges it with the
-//!   dynamic key, to reach the check;
-//! * a writeable page that is authentic and is not the one that the honest
-//!   host serves now, with its proof, is `Proof`: an older version, a
-//!   forged counter, the proof of another moment or of another page. So is
-//!   a reply to a commit that is not the honest one. The honest host and
-//!   the pager hold the same tree as long as the pager runs, and an entry
-//!   has one proof, up to the spelling of the side of a node;
-//! * anything else is accepted.
+//! accepted, and with which error it must be refused otherwise: the rules
+//! are those of [`Dishonest::refusal`], which the target `vm_host` shares.
 //!
 //! Then, after every operation:
 //!
@@ -88,8 +71,17 @@
 //! package, with new keys. The replies that were recorded before stay
 //! available to the tamper hook: a page that an earlier launch committed
 //! has a MAC under keys that are gone, and must be refused.
+//!
+//! # A platform that reports any length
+//!
+//! The platform of a session is an [`AnyLength`]. In the sessions that
+//! the input marks, a reply that is longer than the buffer of the device
+//! is not made a transport error on its way: the pager is told the length
+//! that the host claims, and must refuse it with `Response` in each of
+//! the six places where it takes a reply. In the others the platform does
+//! what its documentation asks, and the pager sees `Transport`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -97,21 +89,25 @@ use glitchshield::FlowSig;
 use vanadium_rs::PAGE_SIZE;
 use vanadium_rs::cpu::Width;
 use vanadium_rs::pager::{Pager, PagerError, RECEIVE_MAX_SIZE, STEP_START};
-use vanadium_rs::platform::{AES_BLOCK_SIZE, Platform, TransportError};
+use vanadium_rs::platform::{Platform, TransportError};
 use vanadium_rs::proof::Entry;
-use vanadium_rs::wire::{
-    Command, MANIFEST_SIZE, PAGE_RESPONSE_SIZE, PageResponse, Request, SEND_MAX_SIZE, SectionId,
-    parse_commit_response,
-};
+use vanadium_rs::wire::{Request, SEND_MAX_SIZE, SectionId};
 use vanadium_rs_host::package::{AppSpec, Package};
 use vanadium_rs_host::platform::{Disconnected, SoftwarePlatform, hmac_sha256};
 use vanadium_rs_host::server::PageServer;
-use vanadium_rs_host::test_keys::test_static_page_key;
 
+pub use crate::dishonest::ACTIONS;
+use crate::dishonest::{Dishonest, Edit, Kind, LaunchKeys, page_iv};
 use crate::input::{Input, filler};
+use crate::lengths::{AnyLength, Claim};
 use crate::memory::{Layout, Memory, Plan, page_of, provided_byte};
-use crate::tamper::{self, Reply};
+use crate::tamper::Reply;
 use crate::{flow_after, said, same_flow};
+
+/// The device of a session: a software platform on an honest server,
+/// which reports the length that the host claims when the session says
+/// so.
+type Device = AnyLength<PageServer>;
 
 /// Size of one operation in the input.
 pub const RECORD: usize = 10;
@@ -122,8 +118,9 @@ pub const MAX_OPERATIONS: usize = 160;
 /// Number of applications that the input chooses from.
 pub const LAYOUTS: usize = 3;
 
-/// Number of edits that a host can make to a reply: see [`Host::tampered`].
-pub const ACTIONS: u8 = 16;
+/// The bit of the first byte of an input that makes the platform of the
+/// session one that reports any length.
+pub const ANY_LENGTH: u8 = 0x80;
 
 /// Seed of the random source of the device. The keys of a launch are its
 /// next 64 bytes.
@@ -131,9 +128,6 @@ const DEVICE_SEED: u64 = 0x7061_6765_725f_686f;
 
 /// What `read` must leave in the part of a buffer that it did not fill.
 const UNTOUCHED: u8 = 0xa5;
-
-/// Most replies that are kept for the tamper hook to serve again.
-const MAX_RECORDED: usize = 512;
 
 /// The pages of the package from `start`: `pages` of them.
 fn content(start: u32, pages: usize) -> Vec<u8> {
@@ -307,9 +301,11 @@ impl Operation {
         let at = usize::from(self.at.checked_sub(1)?) % 8;
         Some(Tamper {
             at,
-            action: self.action % ACTIONS,
-            a: usize::from(self.a),
-            b: self.b,
+            edit: Edit {
+                action: self.action % ACTIONS,
+                a: usize::from(self.a),
+                b: self.b,
+            },
         })
     }
 }
@@ -319,50 +315,8 @@ impl Operation {
 struct Tamper {
     /// Index of the exchange, among those of the operation.
     at: usize,
-    action: u8,
-    a: usize,
-    b: u8,
-}
-
-/// What a request is, without the bytes that it borrows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Manifest,
-    Page(u32),
-    Commit(Entry),
-    Send,
-    Receive(u16),
-    Exit(u32),
-    Fatal,
-}
-
-impl Kind {
-    fn of(request: &Request<'_>) -> Self {
-        match *request {
-            Request::RequestManifest => Self::Manifest,
-            Request::RequestPage { addr } => Self::Page(addr),
-            Request::CommitPage { entry, .. } => Self::Commit(entry),
-            Request::SendBuffer { .. } => Self::Send,
-            Request::RecvBuffer { max_size } => Self::Receive(max_size),
-            Request::Exit { code } => Self::Exit(code),
-            Request::Fatal => Self::Fatal,
-            _ => unreachable!("a request that the model does not know"),
-        }
-    }
-
-    /// What tells two requests of the same kind apart for a replay: the
-    /// command and the address of the page.
-    fn key(self) -> (Command, u32) {
-        match self {
-            Self::Manifest => (Command::RequestManifest, 0),
-            Self::Page(addr) => (Command::RequestPage, addr),
-            Self::Commit(entry) => (Command::CommitPage, entry.addr),
-            Self::Send => (Command::SendBuffer, 0),
-            Self::Receive(_) => (Command::RecvBuffer, 0),
-            Self::Exit(_) => (Command::Exit, 0),
-            Self::Fatal => (Command::Fatal, 0),
-        }
-    }
+    /// What is done to its reply.
+    edit: Edit,
 }
 
 /// One exchange, and what the pager must make of the reply.
@@ -391,13 +345,6 @@ enum Context {
     Receive(u16, u32),
     Exit(u32),
     Fatal,
-}
-
-/// The keys that the device drew at its last start.
-#[derive(Clone, Copy)]
-struct LaunchKeys {
-    aes: [u8; 32],
-    hmac: [u8; 32],
 }
 
 /// Counts of what a session did: for the seeds and the report, not for
@@ -434,19 +381,13 @@ struct Host {
     memory: Memory,
     /// The package's pages, to start the model again.
     package: Package,
-    static_key: [u8; 32],
-    keys: Option<LaunchKeys>,
+    /// What the host does to a reply, and what the pager must make of
+    /// it.
+    lies: Dishonest,
     /// AES for the check of what the device commits.
     crypto: SoftwarePlatform<Disconnected>,
-    /// The tree of the device has no entry: the proof of the reply to the
-    /// next commit is not read.
-    tree_empty: bool,
     /// The entries that the device committed since its last start.
     committed: HashSet<(u32, u32)>,
-    /// Honest replies of the whole session, with what they answered.
-    recorded: Vec<((Command, u32), Vec<u8>)>,
-    /// The input, for the replies of raw bytes.
-    raw: Vec<u8>,
     context: Context,
     tamper: Option<Tamper>,
     /// The exchanges of the operation in progress.
@@ -461,14 +402,10 @@ impl Host {
         let layout = Layout::of(package.manifest());
         Self {
             memory: Self::memory_of(&package, layout),
-            static_key: test_static_page_key(&package.manifest().app_hash),
+            lies: Dishonest::new(layout, &package.manifest().app_hash, raw),
             package,
-            keys: None,
             crypto: SoftwarePlatform::with_test_keys(Disconnected),
-            tree_empty: true,
             committed: HashSet::new(),
-            recorded: Vec::new(),
-            raw: raw.to_vec(),
             context: Context::Quiet,
             tamper: None,
             log: Vec::new(),
@@ -486,8 +423,8 @@ impl Host {
     /// device has drawn `keys`.
     fn launch(&mut self, keys: LaunchKeys) {
         self.memory = Self::memory_of(&self.package, self.memory.layout);
-        self.keys = Some(keys);
-        self.tree_empty = self.package.manifest().tree_size == 0;
+        self.lies
+            .launch(keys, self.package.manifest().tree_size == 0);
         self.committed.clear();
     }
 
@@ -506,19 +443,20 @@ impl Host {
 
         let delivered = match self.tamper {
             Some(tamper) if tamper.at == self.log.len() => {
-                self.tampered(tamper, kind, &honest, response.len())
+                self.lies
+                    .tampered(tamper.edit, kind, &honest, response.len())
             }
             _ => honest.clone(),
         };
-        let refusal = self.refusal(kind, &honest, &delivered, response.len());
+        let refusal = self.lies.refusal(kind, &honest, &delivered, response.len());
         self.count(kind, &honest, &delivered, refusal);
 
         if let Ok(reply) = &honest {
-            self.record(kind, reply);
+            self.lies.record(kind, reply);
         }
         if refusal.is_none() {
             match (kind, &self.context, &delivered) {
-                (Kind::Commit(_), _, _) => self.tree_empty = false,
+                (Kind::Commit(_), _, _) => self.lies.committed(),
                 // What came is what the rest of the receive writes.
                 (Kind::Receive(_), Context::Receive(_, addr), Ok(bytes)) => {
                     let plan = self.memory.plan(*addr, bytes.len(), true);
@@ -533,13 +471,9 @@ impl Host {
             refusal,
         });
 
-        let reply = delivered?;
         // A length that the buffer does not hold is a transport error: the
-        // server sees to it.
-        if let Some(to) = response.get_mut(..reply.len()) {
-            to.copy_from_slice(&reply);
-        }
-        Ok(reply.len())
+        // server sees to it, unless the platform reports any length.
+        self.lies.deliver(delivered, response)
     }
 
     /// What the device sends is what the operation in progress may send,
@@ -605,7 +539,7 @@ impl Host {
     /// not used for it, authenticated under the dynamic key, and decrypts
     /// to the page that the guest has.
     fn check_commit(&mut self, entry: Entry, data: &[u8; PAGE_SIZE], mac: &[u8; 32]) {
-        let keys = self.keys.expect("a commit of a pager that has keys");
+        let keys = self.lies.keys().expect("a commit of a pager that has keys");
         assert!(
             self.memory.layout.writeable(entry.addr).is_ok() && entry.addr == page_of(entry.addr),
             "a commit of {:#x}, which is not a writeable page",
@@ -634,237 +568,6 @@ impl Host {
             clear == now || Some(clear) == written,
             "the commit of {entry:?} is not the page of the guest"
         );
-    }
-
-    /// Is the MAC of this page right, for the page at `addr`? The static
-    /// key at counter 0, the dynamic key of the launch otherwise.
-    fn authentic(&self, addr: u32, page: &PageResponse<'_>) -> bool {
-        let dynamic = self.keys.map(|keys| keys.hmac);
-        let key = match page.counter {
-            0 => Some(self.static_key),
-            _ => dynamic,
-        };
-        let entry = page.entry(addr).to_bytes();
-        key.is_some_and(|key| hmac_sha256(&key, &[page.data, &entry]) == *page.mac)
-    }
-
-    /// The error that the pager must refuse `delivered` with, or `None`
-    /// if it must accept it: the order of the checks is that of the
-    /// documentation of the pager.
-    fn refusal(
-        &self,
-        kind: Kind,
-        honest: &Reply,
-        delivered: &Reply,
-        capacity: usize,
-    ) -> Option<PagerError> {
-        let Ok(reply) = delivered else {
-            return Some(PagerError::Transport);
-        };
-        if reply.len() > capacity {
-            return Some(PagerError::Transport);
-        }
-        let honest = honest.as_deref().unwrap_or_default();
-        match kind {
-            Kind::Manifest => {
-                if reply.len() != MANIFEST_SIZE {
-                    Some(PagerError::Response)
-                } else if reply != honest {
-                    // The signature is that of the honest manifest.
-                    Some(PagerError::Signature)
-                } else {
-                    None
-                }
-            }
-            Kind::Page(addr) if self.memory.layout.section(addr) == Some(SectionId::Code) => {
-                let Ok(page) = PageResponse::parse_read_only(reply) else {
-                    return Some(PagerError::Response);
-                };
-                if !self.authentic(addr, &page) {
-                    return Some(PagerError::Mac);
-                }
-                if page.counter != 0 {
-                    return Some(PagerError::Counter);
-                }
-                assert!(
-                    reply == honest,
-                    "an authentic page that is not the package's"
-                );
-                None
-            }
-            Kind::Page(addr) => {
-                let Ok((page, _)) = PageResponse::parse_writeable(reply) else {
-                    return Some(PagerError::Response);
-                };
-                if !self.authentic(addr, &page) {
-                    return Some(PagerError::Mac);
-                }
-                let same = tamper::spelled(reply, PAGE_RESPONSE_SIZE)
-                    == tamper::spelled(honest, PAGE_RESPONSE_SIZE);
-                (!same).then_some(PagerError::Proof)
-            }
-            Kind::Commit(_) => {
-                if parse_commit_response(reply).is_err() {
-                    return Some(PagerError::Response);
-                }
-                let same = tamper::spelled(reply, 0) == tamper::spelled(honest, 0);
-                (!self.tree_empty && !same).then_some(PagerError::Proof)
-            }
-            Kind::Send | Kind::Exit(_) | Kind::Fatal => {
-                (!reply.is_empty()).then_some(PagerError::Response)
-            }
-            Kind::Receive(max) => (reply.len() > usize::from(max)).then_some(PagerError::Response),
-        }
-    }
-
-    /// What the host makes of the honest reply.
-    ///
-    /// | Action | The device gets |
-    /// |---|---|
-    /// | 0 | the honest reply |
-    /// | 1 | a transport error |
-    /// | 2 | the reply with bit `a` flipped |
-    /// | 3 | its first `a` bytes |
-    /// | 4 | the reply and up to 66 bytes `b` |
-    /// | 5 | the honest reply number `a` of the session, whatever it answered |
-    /// | 6 | the earlier honest reply number `a` to this request: for a page, an older version with the proof it had |
-    /// | 7 | the page of that earlier reply with the proof of this one |
-    /// | 7, `b` % 4 = 2 | its data and its MAC with the counter and the proof of this one: what a MAC that did not cover the counter would let through |
-    /// | 7, `b` % 4 = 3 | the page of reply number `a` to any page request, with the proof of this one: the same for the address |
-    /// | 8 | the page of this reply with the proof of that earlier one |
-    /// | 9 | `a` bytes of the input |
-    /// | 10 | the reply with byte `a` set to `b` |
-    /// | 11 | a page at another counter, with a MAC that is right for it: forged with the key of the launch, or with the static key |
-    /// | 12 | the reply without node `a` of its proof |
-    /// | 13 | with two nodes exchanged, or one twice |
-    /// | 14 | with the side of node `a` spelled `b` |
-    /// | 15 | a length that the buffer of the device does not hold |
-    ///
-    /// Indexes are taken modulo what there is. An action that does not
-    /// apply to the reply leaves it honest.
-    fn tampered(&self, tamper: Tamper, kind: Kind, honest: &Reply, capacity: usize) -> Reply {
-        let Tamper { action, a, b, .. } = tamper;
-        let mut reply = honest.clone().unwrap_or_default();
-        let writeable_page = matches!(kind, Kind::Page(addr)
-            if self.memory.layout.section(addr) != Some(SectionId::Code));
-        let proof_at = match kind {
-            Kind::Page(_) if writeable_page => Some(PAGE_RESPONSE_SIZE),
-            Kind::Commit(_) => Some(0),
-            _ => None,
-        };
-        let earlier: Vec<&Vec<u8>> = self
-            .recorded
-            .iter()
-            .filter(|(key, _)| *key == kind.key())
-            .map(|(_, reply)| reply)
-            .collect();
-        let earlier = (!earlier.is_empty()).then(|| earlier[a % earlier.len()]);
-        match action {
-            1 => return Err(TransportError),
-            2 => tamper::flip(&mut reply, a),
-            3 => reply.truncate(a % (reply.len() + 1)),
-            4 => reply.extend(std::iter::repeat_n(b, 1 + a % 66)),
-            5 if !self.recorded.is_empty() => {
-                reply = self.recorded[a % self.recorded.len()].1.clone();
-            }
-            6 => reply = earlier.unwrap_or(&reply).clone(),
-            7 if b % 4 == 3 && matches!(kind, Kind::Page(_)) => {
-                let pages: Vec<&Vec<u8>> = self
-                    .recorded
-                    .iter()
-                    .filter(|((command, _), page)| {
-                        *command == Command::RequestPage && page.len() >= PAGE_RESPONSE_SIZE
-                    })
-                    .map(|(_, page)| page)
-                    .collect();
-                if !pages.is_empty() && reply.len() >= PAGE_RESPONSE_SIZE {
-                    let page = &pages[a % pages.len()][..PAGE_RESPONSE_SIZE];
-                    reply[..PAGE_RESPONSE_SIZE].copy_from_slice(page);
-                }
-            }
-            7 | 8 if writeable_page => {
-                let earlier = earlier.unwrap_or(&reply);
-                let whole = earlier.len().min(reply.len()) >= PAGE_RESPONSE_SIZE;
-                reply = match (action, b % 4) {
-                    (7, 2) if whole => {
-                        // The counter is between the data and the MAC.
-                        let counter = PAGE_SIZE..PAGE_SIZE + 4;
-                        let mut mixed = tamper::splice(earlier, &reply, PAGE_RESPONSE_SIZE);
-                        mixed[counter.clone()].copy_from_slice(&reply[counter]);
-                        mixed
-                    }
-                    (7, _) => tamper::splice(earlier, &reply, PAGE_RESPONSE_SIZE),
-                    _ => tamper::splice(&reply, earlier, PAGE_RESPONSE_SIZE),
-                };
-            }
-            9 if !self.raw.is_empty() => {
-                let bytes = self.raw.iter().cycle().skip(usize::from(b) * 8);
-                reply = bytes.take(a % 1400).copied().collect();
-            }
-            10 => tamper::set(&mut reply, a, b),
-            11 => {
-                if let (Kind::Page(addr), Some(keys)) = (kind, self.keys)
-                    && reply.len() >= PAGE_RESPONSE_SIZE
-                {
-                    let (data, rest) = reply.split_at_mut(PAGE_SIZE);
-                    let (counter, rest) = rest.split_at_mut(4);
-                    let honest = u32::from_le_bytes(counter.try_into().expect("four bytes"));
-                    let forged = match b % 4 {
-                        0 => honest.wrapping_add(1),
-                        1 => honest.wrapping_sub(1),
-                        2 => (a & 0xff) as u32,
-                        _ => u32::MAX,
-                    };
-                    let key = match b & 4 {
-                        0 => keys.hmac,
-                        _ => self.static_key,
-                    };
-                    let entry = Entry::new(addr, forged).to_bytes();
-                    counter.copy_from_slice(&forged.to_le_bytes());
-                    rest[..32].copy_from_slice(&hmac_sha256(&key, &[data, &entry]));
-                }
-            }
-            12 | 13 => {
-                if let Some(proof_at) = proof_at {
-                    tamper::edit_nodes(&mut reply, proof_at, |nodes| {
-                        if nodes.is_empty() {
-                            return;
-                        }
-                        let (first, second) = (a % nodes.len(), (a >> 8) % nodes.len());
-                        match (action, b & 1) {
-                            (12, _) => drop(nodes.remove(first)),
-                            (_, 0) => nodes.swap(first, second),
-                            _ => nodes.push(nodes[first]),
-                        }
-                    });
-                }
-            }
-            14 => {
-                if let Some(proof_at) = proof_at {
-                    tamper::set_side(&mut reply, proof_at, a, b);
-                }
-            }
-            15 => reply = vec![b; capacity + 1 + a % 64],
-            _ => {}
-        }
-        // The honest host may have refused: an action that changed nothing
-        // then leaves the refusal.
-        match honest {
-            Err(error) if reply.is_empty() => Err(*error),
-            _ => Ok(reply),
-        }
-    }
-
-    /// Keeps an honest reply for the tamper hook to serve again.
-    fn record(&mut self, kind: Kind, reply: &[u8]) {
-        let key = kind.key();
-        let known = self
-            .recorded
-            .iter()
-            .any(|(other, earlier)| *other == key && earlier == reply);
-        if !known && self.recorded.len() < MAX_RECORDED {
-            self.recorded.push((key, reply.to_vec()));
-        }
     }
 
     fn count(
@@ -901,14 +604,6 @@ impl Host {
     }
 }
 
-/// The IV of a page, as the documentation of the pager gives it:
-/// `address ‖ counter ‖ 0…`.
-fn page_iv(entry: Entry) -> [u8; AES_BLOCK_SIZE] {
-    let mut iv = [0; AES_BLOCK_SIZE];
-    iv[..Entry::SIZE].copy_from_slice(&entry.to_bytes());
-    iv
-}
-
 /// What the model knows of the state of the pager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -934,7 +629,7 @@ enum Outcome<T> {
 /// A device, its host and the model.
 struct Session<const C: usize, const S: usize, const D: usize> {
     pager: Box<Pager<C, S, D>>,
-    platform: SoftwarePlatform<PageServer>,
+    platform: Device,
     /// The same random source as the platform's, to know the keys.
     mirror: SoftwarePlatform<Disconnected>,
     host: Rc<RefCell<Host>>,
@@ -945,12 +640,17 @@ struct Session<const C: usize, const S: usize, const D: usize> {
 }
 
 impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
-    fn new(layout: usize, seed: u8, raw: &[u8]) -> Self {
+    fn new(layout: usize, any_length: bool, seed: u8, raw: &[u8]) -> Self {
         let package = package(layout);
         let host = Rc::new(RefCell::new(Host::new(package.clone(), raw)));
         let server = Self::server(&package, &host);
         let platform =
             SoftwarePlatform::with_test_keys(server).with_deterministic_random(DEVICE_SEED);
+        let claim = Claim::new(Cell::new(None));
+        if any_length {
+            host.borrow_mut().lies.report_lengths(Rc::clone(&claim));
+        }
+        let platform = AnyLength::new(platform, claim);
         let mirror =
             SoftwarePlatform::with_test_keys(Disconnected).with_deterministic_random(DEVICE_SEED);
         let table = page_table(&Layout::of(package.manifest()));
@@ -989,7 +689,7 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
         &mut self,
         context: Context,
         tamper: Option<Tamper>,
-        call: impl FnOnce(&mut Pager<C, S, D>, &mut SoftwarePlatform<PageServer>) -> T,
+        call: impl FnOnce(&mut Pager<C, S, D>, &mut Device) -> T,
     ) -> (T, Vec<Exchange>) {
         {
             let mut host = self.host.borrow_mut();
@@ -1019,10 +719,7 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
         &mut self,
         context: Context,
         tamper: Option<Tamper>,
-        call: impl FnOnce(
-            &mut Pager<C, S, D>,
-            &mut SoftwarePlatform<PageServer>,
-        ) -> Result<T, PagerError>,
+        call: impl FnOnce(&mut Pager<C, S, D>, &mut Device) -> Result<T, PagerError>,
     ) -> (Outcome<T>, Vec<Exchange>) {
         let before = self.state;
         let (result, log) = self.operate(context, tamper, call);
@@ -1069,7 +766,7 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
     /// Starts the pager on the host that the platform has.
     fn start(&mut self, tamper: Option<Tamper>) {
         let before = self.state;
-        let signature = *self.platform.transport().signature();
+        let signature = *self.platform.software().transport().signature();
         let mut flow = FlowSig::new();
         let (result, log) = self.operate(Context::Start, tamper, |pager, platform| {
             pager.start(platform, &signature, &mut flow)
@@ -1118,7 +815,7 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
         self.pager.reset();
         self.state = State::Idle;
         self.check_state();
-        *self.platform.transport_mut() = Self::server(&self.package, &self.host);
+        *self.platform.software_mut().transport_mut() = Self::server(&self.package, &self.host);
         self.start(tamper);
     }
 
@@ -1257,7 +954,8 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
             .unwrap_or(u16::MAX)
             .min(RECEIVE_MAX_SIZE as u16);
         let seed = self.seed ^ u64::from(addr) << 16 ^ u64::from(size);
-        self.platform.transport_mut().feed(&filler(seed, fed));
+        let server = self.platform.software_mut().transport_mut();
+        server.feed(&filler(seed, fed));
         let context = Context::Receive(max, addr);
         let (outcome, log) = self.on_memory(context, tamper, |pager, platform| {
             pager.receive(platform, addr, size)
@@ -1393,17 +1091,18 @@ impl<const C: usize, const S: usize, const D: usize> Session<C, S, D> {
 ///
 /// | Byte | Field |
 /// |---|---|
-/// | 0 | bit 0: one slot in each cache, or three, two and two; the bits above: the application, modulo [`LAYOUTS`] |
+/// | 0 | bit 0: one slot in each cache, or three, two and two; bits 1 to 6: the application, modulo [`LAYOUTS`]; bit 7: the platform reports the length that the host claims, whatever the buffer of the device holds |
 /// | 1 | seed of the values that the guest writes and receives |
 pub fn run_with_stats(data: &[u8]) -> Stats {
     let mut input = Input::new(data);
     let Some([shape, seed]) = input.array::<2>() else {
         return Stats::default();
     };
-    let layout = usize::from(shape >> 1) % LAYOUTS;
+    let layout = usize::from(shape >> 1 & 0x3f) % LAYOUTS;
+    let any_length = shape & ANY_LENGTH != 0;
     match shape & 1 {
-        0 => Session::<1, 1, 1>::new(layout, seed, data).run(input),
-        _ => Session::<3, 2, 2>::new(layout, seed, data).run(input),
+        0 => Session::<1, 1, 1>::new(layout, any_length, seed, data).run(input),
+        _ => Session::<3, 2, 2>::new(layout, any_length, seed, data).run(input),
     }
 }
 

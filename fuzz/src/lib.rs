@@ -4,8 +4,9 @@
 
 //! What the fuzz targets check.
 //!
-//! The first four modules are what the targets share: the reader of the
-//! input, the model of guest memory, the edits of a reply, and the
+//! The first modules are what the targets share: the reader of the
+//! input, the model of guest memory, the edits of a reply, the dishonest
+//! host that makes them, the platform that reports any length, and the
 //! session of a guest with an honest host. Each of the others is one
 //! target: its `run` takes the input of the fuzzer and panics when a
 //! property does not hold. The files of `fuzz_targets/` only install the
@@ -19,8 +20,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dishonest;
 pub mod honest;
 pub mod input;
+pub mod lengths;
 pub mod memory;
 pub mod tamper;
 
