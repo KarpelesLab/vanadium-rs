@@ -221,9 +221,8 @@ use crate::ecall::{self, Machine, Syscall};
 use crate::halt::{Halt, Verdict};
 use crate::pager::{Pager, PagerError};
 use crate::platform::Platform;
+use crate::run::{self, Runnable};
 
-// Open to the crate: the flat machine runs with the same loop.
-pub(crate) mod run;
 #[cfg(test)]
 mod tests;
 
@@ -233,8 +232,6 @@ pub use crate::halt::STEP_EXIT;
 /// Identifier under which [`Vm::start`] records in the flow signature of
 /// its caller that the start was accepted: the one of [`Pager::start`].
 pub use crate::pager::STEP_START;
-
-use run::Runnable;
 
 /// What the code of an exit is combined with before the host is told:
 /// zero, on the path of a run that the halt state holds as exited, and on

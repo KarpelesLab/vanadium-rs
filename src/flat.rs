@@ -157,7 +157,7 @@ use crate::bytes::copy_bytes;
 use crate::cpu::{Bus, Cpu, Trap, Width, instruction_size};
 use crate::ecall::{self, Machine, Syscall};
 use crate::halt::{Halt, Verdict};
-use crate::vm::run::{self, Runnable};
+use crate::run::{self, Runnable};
 
 #[cfg(test)]
 mod tests;

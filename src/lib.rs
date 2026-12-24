@@ -17,6 +17,8 @@ pub mod merkle;
 pub mod pager;
 pub mod platform;
 pub mod proof;
+// The run loop of the two machines, `flat` and `vm`: not public.
+mod run;
 pub mod vm;
 pub mod wire;
 
