@@ -416,6 +416,9 @@ impl MerkleTree {
                 self.set_last_entry(new);
                 self.sum ^= sum_of(0, old) ^ sum_of(0, new);
             });
+            // What was written is the state of a tree: `self` is one
+            // pointer, and all of the above goes where it points (S3).
+            self.verify_integrity();
             // Entered without its decision, the block ends here (S1).
             ok.assert_true();
             // The answer is that the root is the new one (S3).
@@ -503,6 +506,10 @@ impl MerkleTree {
                 self.size.inc();
                 self.size.verify();
                 self.sum ^= sum_of(size, last) ^ sum_of(size.wrapping_add(1), entry);
+                // What was written is the state of a tree: `self` is
+                // one pointer, and all of the above goes where it
+                // points (S3).
+                self.verify_integrity();
                 // Entered without its decision, the block ends here (S1).
                 ok.assert_true();
 
