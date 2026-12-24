@@ -34,14 +34,14 @@
 //!
 //! # Hardening
 //!
-//! The kinds of faults named here and in the comments (A1 to A6, S1 to
+//! The kinds of faults named here and in the comments (A1 to A7, S1 to
 //! S3) are those of `campaign/README.md`, which lists what was measured,
 //! what each check closed, at what cost, and what still succeeds.
 //!
 //! * The root is a [`SecBytes`]; the size and the two words of the last
 //!   entry are [`SecU32`]. A corrupted state is an invalid encoding, which
-//!   every operation reports to the glitch handler before it does anything
-//!   else.
+//!   every operation reports to the glitch handler before it reads the
+//!   state.
 //! * The size and the two words of the last entry are tied by a fourth
 //!   word, their sum, that every operation checks with the encodings. A
 //!   call that a fault sends into a function that writes one protected
@@ -80,7 +80,11 @@
 //! The entries and the proofs are plain values, in registers and on the
 //! stack for as long as an operation runs. What an operation establishes,
 //! it establishes of the entry that reached its hash; an entry that a
-//! fault changes on the way there is another request.
+//! fault changes on the way there is another request. A verification
+//! hashes its entry before it calls anything else: while the entry waits
+//! in registers, one bit of a callee that writes the register of the
+//! counter makes the old version of a page the one that is in the tree
+//! (A7).
 //!
 //! # The flow signature
 //!
@@ -329,9 +333,13 @@ impl MerkleTree {
         proof: Proof<'_>,
         flow: &mut FlowSig,
     ) -> GsBool {
+        // The entry is hashed before anything else is called. It is two
+        // plain words in registers, and a callee that one bit makes
+        // write the register of the counter gives the tree the next
+        // version of the page to verify, which is the one it holds (A7).
+        let leaf = hash_entry(platform, entry);
         self.verify_integrity();
 
-        let leaf = hash_entry(platform, entry);
         let digest = proof_hash(platform, leaf, proof);
         let ok = self.is_root(&digest);
 
