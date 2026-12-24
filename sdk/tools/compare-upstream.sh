@@ -134,7 +134,7 @@ host=$work/host/release/vanadium-host
 device=$work/host/release/vanadium-device
 
 echo "== upstream's C VM as a device"
-"$repository/host/tools/upstream/build.sh" "$upstream" "$work/upstream-device"
+sh "$repository/host/tools/upstream/build.sh" "$upstream" "$work/upstream-device"
 upstream_device=$work/upstream-device/vm
 
 echo "== upstream's C SDK and the C guests"
