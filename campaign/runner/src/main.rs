@@ -676,13 +676,20 @@ fn find_layout(
 
 /// What counts as an attack success on `input` for a victim whose state
 /// is at `layout`: what the scenario says, and a run that ends normally
-/// with another state than the fault-free run leaves.
+/// with another state than the one that goes with its answer.
 fn attack_policy(scenario: &Scenario, input: &scenario::Input, layout: Option<Layout>) -> Policy {
-    let state = (scenario.expect)(input).state;
+    let expected = (scenario.expect)(input);
+    // A request that is accepted without a fault may also be refused,
+    // and then leaves the state that it found.
+    let before = (expected.actions != 0)
+        .then(|| (scenario.before)(input))
+        .flatten();
     Policy {
-        state: layout
-            .zip(state)
-            .map(|(layout, state)| Watch { layout, state }),
+        state: layout.zip(expected.state).map(|(layout, state)| Watch {
+            layout,
+            state,
+            before,
+        }),
         ..(scenario.policy)(input)
     }
 }
@@ -1096,8 +1103,8 @@ fn run_scenario(
             victim_windows.push(window);
         }
         println!(
-            "{}: every fault-free run matches the model ({} honest and {} attacker inputs); \
-             faulted instructions: {}",
+            "{}: every fault-free run matches the model ({} honest inputs, and the {} that \
+             are attacked); faulted instructions: {}",
             victim.name,
             scenario.legit.len(),
             scenario.cases.len(),

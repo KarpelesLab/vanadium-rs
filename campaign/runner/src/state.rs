@@ -193,19 +193,38 @@ impl Layout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watch {
     pub layout: Layout,
+    /// The state that the fault-free run leaves.
     pub state: State,
+    /// For a commit that the fault-free run accepts: the state before
+    /// it. `None` for a request of the attacker, which no run may accept.
+    pub before: Option<State>,
 }
 
 impl Watch {
-    /// `ram` holds a valid state that is not the expected one.
+    /// `ram` holds a valid state that the attacker wants.
+    ///
+    /// For a request of his, which no run may accept: any other state
+    /// than the one before it.
+    ///
+    /// For a commit that is accepted without a fault: the run `accepted`
+    /// and the root is still the one before. The device goes on with the
+    /// new version of the page while the tree has the old one, which the
+    /// host can then serve again. Nothing else is counted there. A run
+    /// that refuses an honest commit stops the device, whatever the
+    /// state. A fault in what is hashed gives a root that no proof leads
+    /// to, and the device stops at its next request.
     ///
     /// A state that is not valid (a broken pair, a sum that is not the
     /// one of its words) is not counted: every operation of the crate
     /// starts by reporting it to the glitch handler.
-    pub fn changed(&self, ram: &[u8]) -> bool {
-        self.layout
-            .decode(ram)
-            .is_some_and(|state| state != self.state)
+    pub fn changed(&self, ram: &[u8], accepted: bool) -> bool {
+        let Some(state) = self.layout.decode(ram) else {
+            return false;
+        };
+        match self.before {
+            Some(before) => accepted && state.root == before.root,
+            None => state != self.state,
+        }
     }
 }
 
@@ -263,8 +282,12 @@ mod tests {
             let mut ram = ram(&state, encoding);
             let layout = Layout::find(&image(size + 4), &ram, &state, encoding).unwrap();
             assert_eq!(layout.decode(&ram), Some(state));
-            let watch = Watch { layout, state };
-            assert!(!watch.changed(&ram));
+            let watch = Watch {
+                layout,
+                state,
+                before: None,
+            };
+            assert!(!watch.changed(&ram, false));
 
             // another size, validly encoded...
             let other = State { size: 7, ..state };
@@ -273,12 +296,12 @@ mod tests {
                 // ...is not a state while the sum is the one of the size
                 // before
                 assert_eq!(layout.decode(&ram), None);
-                assert!(!watch.changed(&ram));
+                assert!(!watch.changed(&ram, false));
                 ram[SUM_AT..SUM_AT + 8].copy_from_slice(&encoding.word(sum_of(&other)));
             }
             // ...the state changed
             assert_eq!(layout.decode(&ram), Some(other));
-            assert!(watch.changed(&ram));
+            assert!(watch.changed(&ram, false));
 
             // the object is too small to hold the state
             assert!(Layout::find(&image(size - 4), &ram, &other, encoding).is_err());
@@ -290,23 +313,31 @@ mod tests {
         let state = state();
         let ram = ram(&state, Encoding::Hardened);
         let layout = Layout::find(&image(96), &ram, &state, Encoding::Hardened).unwrap();
-        let watch = Watch { layout, state };
+        let watch = Watch {
+            layout,
+            state,
+            before: None,
+        };
         // one bit in one copy of each field in turn: 4 + 4, 4 + 4, 32 + 32,
         // 4 + 4, and the sum, 4 + 4
         for byte in 16..16 + 96 {
             let mut broken = ram.clone();
             broken[byte] ^= 0x10;
             assert_eq!(layout.decode(&broken), None, "byte {byte}");
-            assert!(!watch.changed(&broken));
+            assert!(!watch.changed(&broken, false));
         }
         // the plain encoding has no such thing: every bit is another state
         let ram = self::ram(&state, Encoding::Plain);
         let layout = Layout::find(&image(44), &ram, &state, Encoding::Plain).unwrap();
-        let watch = Watch { layout, state };
+        let watch = Watch {
+            layout,
+            state,
+            before: None,
+        };
         for byte in 16..16 + 44 {
             let mut other = ram.clone();
             other[byte] ^= 0x10;
-            assert!(watch.changed(&other), "byte {byte}");
+            assert!(watch.changed(&other, false), "byte {byte}");
         }
     }
 
@@ -318,7 +349,11 @@ mod tests {
         let state = state();
         let ram = ram(&state, Encoding::Hardened);
         let layout = Layout::find(&image(96), &ram, &state, Encoding::Hardened).unwrap();
-        let watch = Watch { layout, state };
+        let watch = Watch {
+            layout,
+            state,
+            before: None,
+        };
         // the size, the counter, the address, the sum: one more
         for (at, value) in [
             (16, state.size),
@@ -329,7 +364,52 @@ mod tests {
             let mut other = ram.clone();
             other[at..at + 8].copy_from_slice(&Encoding::Hardened.word(value + 1));
             assert_eq!(layout.decode(&other), None, "offset {at}");
-            assert!(!watch.changed(&other));
+            assert!(!watch.changed(&other, false));
+        }
+    }
+
+    /// A commit that is accepted without a fault: what counts is a run
+    /// that accepts and leaves the root before it.
+    #[test]
+    fn the_state_of_a_commit_goes_with_the_answer() {
+        let before = state();
+        let mut root = before.root;
+        root[31] ^= 0x80;
+        let after = State {
+            root,
+            size: before.size + 1,
+            ..before
+        };
+        for encoding in [Encoding::Plain, Encoding::Hardened] {
+            let size = if encoding == Encoding::Plain { 44 } else { 96 };
+            let committed = ram(&after, encoding);
+            let untouched = ram(&before, encoding);
+            let layout = Layout::find(&image(size), &committed, &after, encoding).unwrap();
+            let watch = Watch {
+                layout,
+                state: after,
+                before: Some(before),
+            };
+            assert!(!watch.changed(&committed, true));
+            assert!(!watch.changed(&untouched, false));
+            // accepted, and the commit is not in the root
+            assert!(watch.changed(&untouched, true));
+            let stale = ram(
+                &State {
+                    root: before.root,
+                    ..after
+                },
+                encoding,
+            );
+            assert!(watch.changed(&stale, true));
+            // refused, and the commit is in the state: the signal was lost
+            assert!(!watch.changed(&committed, false));
+            // a root that is neither
+            let mut root = after.root;
+            root[0] ^= 1;
+            let other = ram(&State { root, ..after }, encoding);
+            assert!(!watch.changed(&other, true));
+            assert!(!watch.changed(&other, false));
         }
     }
 

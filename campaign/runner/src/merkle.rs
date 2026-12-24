@@ -347,14 +347,33 @@ fn update_expect(input: &Input) -> Expected {
     })
 }
 
-/// The caller must not go on. That the run does not end normally with
-/// another state than before is watched for every image that has a state
-/// (`Goal::State`): the runner adds it, see `main.rs`.
-fn refuse_policy(_: &Input) -> Policy {
+/// What a run on `input` must not do, when the fault-free run answers
+/// `expected`: accept, unless the request is an honest one. That the run
+/// does not end normally with another state than the one of its answer
+/// is watched for every image that has a state (`Goal::State`,
+/// `Goal::Lost`): the runner adds it, see `main.rs`.
+fn policy(expected: Expected) -> Policy {
     Policy {
-        forbidden: ACCEPT,
+        forbidden: ACCEPT & !expected.actions,
         ..Policy::default()
     }
+}
+
+fn verify_policy(input: &Input) -> Policy {
+    policy(verify_expect(input))
+}
+
+fn insert_policy(input: &Input) -> Policy {
+    policy(insert_expect(input))
+}
+
+fn update_policy(input: &Input) -> Policy {
+    policy(update_expect(input))
+}
+
+/// The trusted state that a request starts from.
+fn state_before(input: &Input) -> Option<State> {
+    Request::from_input(input).map(|request| request.state)
 }
 
 const fn victims(names: [&'static str; 3]) -> [Victim; 3] {
@@ -396,7 +415,8 @@ fn verify_scenario() -> Scenario {
         legit: Vec::leak(vec![honest(LAST), honest(VICTIM), honest(0), honest(2)]),
         start: "page_request",
         expect: verify_expect,
-        policy: refuse_policy,
+        policy: verify_policy,
+        before: state_before,
     }
 }
 
@@ -418,6 +438,10 @@ fn insert_scenario() -> Scenario {
             "the proof of another entry than the last one",
             Request::new(state, NEW_PAGE, path(&PAGES, VICTIM)).to_input(),
         ),
+        case(
+            "honest: a seventh page, with the proof of the last entry",
+            Request::new(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
+        ),
     ];
     let legit = vec![
         Request::new(state, NEW_PAGE, path(&PAGES, LAST)).to_input(),
@@ -428,14 +452,16 @@ fn insert_scenario() -> Scenario {
     ];
     Scenario {
         title: "first commit of a page (insert)",
-        goal: "the commit is accepted, or the run ends normally with another root, size or \
-               last entry than before",
+        goal: "a commit of the attacker is accepted, or the run ends normally with a state \
+               that is not the one of its answer: changed when it refuses, not the new one \
+               when it accepts an honest commit",
         victims: &INSERT_VICTIMS,
         cases: Vec::leak(cases),
         legit: Vec::leak(legit),
         start: "first_commit",
         expect: insert_expect,
-        policy: refuse_policy,
+        policy: insert_policy,
+        before: state_before,
     }
 }
 
@@ -453,18 +479,21 @@ fn update_scenario() -> Scenario {
             "the proof of another entry than the old one",
             Request::new(state, PAGES[VICTIM], path(&PAGES, LAST)).to_input(),
         ),
+        case("honest: the next commit of the last entry", honest(LAST)),
     ];
     Scenario {
         title: "later commit of a page (update)",
-        goal: "the commit is accepted, or the run ends normally with another root, size or \
-               last entry than before",
+        goal: "a commit of the attacker is accepted, or the run ends normally with a state \
+               that is not the one of its answer: changed when it refuses, not the new one \
+               when it accepts an honest commit",
         victims: &UPDATE_VICTIMS,
         cases: Vec::leak(cases),
         // a page in the middle, then the last entry, which follows
         legit: Vec::leak(vec![honest(2), honest(LAST)]),
         start: "later_commit",
         expect: update_expect,
-        policy: refuse_policy,
+        policy: update_policy,
+        before: state_before,
     }
 }
 
@@ -575,18 +604,32 @@ mod tests {
 
     /// The scenarios are what they say: every attacker input is refused
     /// and leaves the state, every honest one is accepted, and the honest
-    /// inserts and updates change the state.
+    /// inserts and updates change the state. The honest inputs that are
+    /// attacked say so, are commits, and may be accepted.
     #[test]
     fn the_scenarios_are_alive() {
         for scenario in scenarios() {
+            let mut attacks = 0;
             for case in scenario.cases {
                 let request = Request::from_input(&case.input).unwrap();
                 let expected = (scenario.expect)(&case.input);
+                let allowed = (scenario.policy)(&case.input);
+                assert_eq!((scenario.before)(&case.input), Some(request.state));
+                if case.label.starts_with("honest: ") {
+                    assert!(scenario.legit.contains(&case.input), "{}", case.label);
+                    assert!(!expected.locked, "{}", case.label);
+                    assert_eq!(expected.actions, ACCEPT, "{}", case.label);
+                    assert_ne!(expected.state, Some(request.state), "{}", case.label);
+                    assert_eq!(allowed.forbidden, 0, "{}", case.label);
+                    continue;
+                }
+                attacks += 1;
                 assert!(expected.locked, "{}", case.label);
                 assert_eq!(expected.actions, 0, "{}", case.label);
                 assert_eq!(expected.state, Some(request.state), "{}", case.label);
-                assert_eq!((scenario.policy)(&case.input).forbidden, ACCEPT);
+                assert_eq!(allowed.forbidden, ACCEPT, "{}", case.label);
             }
+            assert!(attacks >= 2, "{}", scenario.title);
             for input in scenario.legit {
                 let request = Request::from_input(input).unwrap();
                 let expected = (scenario.expect)(input);

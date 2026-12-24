@@ -300,9 +300,13 @@ fn end_of_run(machine: &Machine, outcome: Outcome) -> Outcome {
     // After a detection or a crash it does not go on.
     if outcome == Outcome::NoEffect
         && let Some(watch) = &machine.policy.state
-        && watch.changed(&machine.ram)
     {
-        return Outcome::Success(Goal::State);
+        // An image with a state has one action: it accepts the request.
+        let accepted = machine.actions != 0;
+        if watch.changed(&machine.ram, accepted) {
+            let lost = watch.before.is_some();
+            return Outcome::Success(if lost { Goal::Lost } else { Goal::State });
+        }
     }
     outcome
 }

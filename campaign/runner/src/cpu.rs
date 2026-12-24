@@ -1,4 +1,4 @@
-// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cpu.rs: the goal `State` and the field `state` of the policy are added; the first action is named after what it is here
+// From glitchshield's campaign runner (KarpelesLab, Apache-2.0), campaign/runner/src/cpu.rs: the goals `State` and `Lost` and the field `state` of the policy are added; the first action is named after what it is here
 //! The simulated device and the RV32IMC interpreter, with fault hooks.
 //!
 //! The machine is the simulated device described in the firmware's
@@ -427,9 +427,13 @@ pub enum Goal {
     /// The "wrong PIN" verdict was given although, when the run ended,
     /// the stored try counter was intact and not below its initial value.
     FreeVerdict,
-    /// The run ended normally with a valid trusted state of the tree that
-    /// is not the expected one.
+    /// A request that no run may accept: the run ended normally with a
+    /// valid trusted state of the tree that is not the one before it.
     State,
+    /// The run ended normally and accepted a commit that is accepted
+    /// without a fault, with a valid trusted state of the tree whose root
+    /// is still the one before the commit.
+    Lost,
 }
 
 impl Goal {
@@ -448,6 +452,7 @@ impl Goal {
             Goal::NotWiped => "\"wiped\" signalled, key slot not wiped",
             Goal::FreeVerdict => "verdict without a counted attempt",
             Goal::State => "trusted state changed",
+            Goal::Lost => "commit accepted, the root is the one before",
         }
     }
 }

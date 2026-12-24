@@ -32,7 +32,8 @@ pub struct Victim {
     pub role: Role,
 }
 
-/// One input the attacker tries.
+/// One input that is attacked: a request of the attacker, which must be
+/// refused, or an honest commit, whose answer and state must agree.
 #[derive(Clone, Copy, Debug)]
 pub struct Case {
     pub label: &'static str,
@@ -78,19 +79,23 @@ pub struct Scenario {
     /// What counts as an attack success, in words.
     pub goal: &'static str,
     pub victims: &'static [Victim],
-    /// Inputs of the attacker. A fault that succeeds on any of them is
-    /// a successful fault.
+    /// The inputs that are attacked. A fault that succeeds on any of
+    /// them is a successful fault.
     pub cases: &'static [Case],
-    /// Honest inputs: only checked against the model, never attacked.
-    /// They show that the protected action is reachable at all.
+    /// Honest inputs: checked against the model, and costed. They show
+    /// that the protected action is reachable at all. The first one
+    /// leaves the state in which the runner finds the fields.
     pub legit: &'static [Input],
     /// Name of the function of every image at which the attack starts:
     /// what runs before it is the setup (see `window.rs`).
     pub start: &'static str,
     /// Fault-free behaviour for an input.
     pub expect: fn(&Input) -> Expected,
-    /// What counts as an attack success for an (attacker's) input.
+    /// What counts as an attack success for an input that is attacked.
     pub policy: fn(&Input) -> Policy,
+    /// The trusted state that an input starts from, for an image that
+    /// has one.
+    pub before: fn(&Input) -> Option<merkle::State>,
 }
 
 pub const fn victim(name: &'static str, role: Role) -> Victim {
