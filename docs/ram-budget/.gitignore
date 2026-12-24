@@ -1,0 +1,2 @@
+# Build output, when a build directory is not given.
+target/

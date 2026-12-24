@@ -1,0 +1,15 @@
+# What docs/ram-budget.md is measured with: a project of its own, with its
+# own build directory, which no workspace of the repository has as a
+# member. `measure.sh` builds it and prints the figures.
+[workspace]
+members = ["probe", "image", "traffic"]
+# `image` only builds for a bare-metal target: `measure.sh` names it.
+default-members = ["probe", "traffic"]
+resolver = "3"
+
+# The profile of a small device. `measure.sh` overrides the optimization
+# level to compare.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = false

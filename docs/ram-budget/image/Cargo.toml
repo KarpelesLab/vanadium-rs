@@ -1,0 +1,23 @@
+[package]
+name = "image"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "A bare-metal image that runs one guest on a static VM of vanadium-rs: what the stack of docs/ram-budget.md is measured on."
+publish = false
+
+[dependencies]
+vanadium-rs = { path = "../../.." }
+glitchshield = "0.2"
+probe = { path = "../probe" }
+
+[features]
+# As the feature of the same name of vanadium-rs.
+debug = ["vanadium-rs/debug", "probe/debug"]
+# The VM has one slot a cache, or eight, where the default is four.
+small = []
+large = []
+
+[lints.rust]
+missing_docs = "warn"

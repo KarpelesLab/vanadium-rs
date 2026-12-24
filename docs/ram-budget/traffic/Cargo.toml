@@ -1,0 +1,17 @@
+[package]
+name = "traffic"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Counts the exchanges of a guest with its host for several sizes of the page caches, for docs/ram-budget.md."
+publish = false
+
+[dependencies]
+vanadium-rs = { path = "../../.." }
+vanadium-rs-host = { path = "../../../host" }
+glitchshield = "0.2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

@@ -1,0 +1,20 @@
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Sizes of the types of vanadium-rs, and a platform that the optimizer cannot see into, for docs/ram-budget.md."
+publish = false
+
+[dependencies]
+vanadium-rs = { path = "../../.." }
+glitchshield = "0.2"
+
+[features]
+# As the feature of the same name of vanadium-rs.
+debug = ["vanadium-rs/debug"]
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
