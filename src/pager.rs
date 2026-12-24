@@ -190,6 +190,7 @@
 //! the stack: 298 bytes for a commit, 518 for a send.
 
 use core::fmt;
+use core::ops::Range;
 
 use glitchshield::consts::{ENUM_3, ENUM_4, ENUM_5, ENUM_6, ENUM_7};
 use glitchshield::{FlowSig, GsBool, Sealed, SecU32, ct, gs_if};
@@ -671,15 +672,15 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         let (mut addr, mut done) = (addr, 0);
         while done < buf.len() {
             let (page, offset) = split(addr);
-            let count = (buf.len() - done).min(PAGE_SIZE - offset);
+            let count = up_to_page_end(buf.len().saturating_sub(done), offset);
             let section = self.sections.readable(page)?;
             let index = self.page(platform, section, page)?;
             let slot = self.caches.of(section).get(index);
-            let from = slot.and_then(|slot| slot.data.get(offset..offset + count));
-            let to = buf.get_mut(done..done + count);
+            let from = slot.and_then(|slot| slot.data.get(span(offset, count)));
+            let to = buf.get_mut(span(done, count));
             copy(to, from)?;
             addr = addr.wrapping_add(count as u32);
-            done += count;
+            done = done.saturating_add(count);
         }
         Ok(())
     }
@@ -703,15 +704,15 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         let (mut addr, mut done) = (addr, 0);
         while done < bytes.len() {
             let (page, offset) = split(addr);
-            let count = (bytes.len() - done).min(PAGE_SIZE - offset);
+            let count = up_to_page_end(bytes.len().saturating_sub(done), offset);
             let section = self.sections.writeable(page)?;
             let index = self.page(platform, section, page)?;
             let slot = self.caches.of_mut(section).get_mut(index);
-            let to = slot.and_then(|slot| slot.data.get_mut(offset..offset + count));
-            let from = bytes.get(done..done + count);
+            let to = slot.and_then(|slot| slot.data.get_mut(span(offset, count)));
+            let from = bytes.get(span(done, count));
             copy(to, from)?;
             addr = addr.wrapping_add(count as u32);
-            done += count;
+            done = done.saturating_add(count);
         }
         Ok(())
     }
@@ -743,12 +744,12 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         let mut addr = addr;
         while request.remaining() > 0 {
             let (page, offset) = split(addr);
-            let count = request.remaining().min(PAGE_SIZE - offset);
+            let count = up_to_page_end(request.remaining(), offset);
             let section = self.sections.readable(page)?;
             let index = self.page(platform, section, page)?;
             let slot = self.caches.of(section).get(index);
             let bytes = slot
-                .and_then(|slot| slot.data.get(offset..offset + count))
+                .and_then(|slot| slot.data.get(span(offset, count)))
                 .ok_or(PagerError::Inconsistent)?;
             request.push(bytes).map_err(|_| PagerError::Inconsistent)?;
             addr = addr.wrapping_add(count as u32);
@@ -1287,6 +1288,25 @@ fn within_page(offset: usize, width: Width) -> Result<usize, PagerError> {
         return Err(PagerError::PageBoundary);
     }
     Ok(end)
+}
+
+/// How many of the `left` bytes of a copy are moved next, when the next
+/// one is at `offset` of its page: all of them, or those that the page
+/// still has if that is less.
+///
+/// `offset` is below [`PAGE_SIZE`]. The subtraction does not go below
+/// zero, and it is not written as one that could.
+const fn up_to_page_end(left: usize, offset: usize) -> usize {
+    let in_page = PAGE_SIZE.saturating_sub(offset);
+    if left < in_page { left } else { in_page }
+}
+
+/// The `count` bytes from `start` on, as a range of a page or of a buffer.
+///
+/// An end that does not fit in a `usize` is one that no slice has: `get`
+/// refuses the range, and the caller answers with an error.
+const fn span(start: usize, count: usize) -> Range<usize> {
+    start..start.saturating_add(count)
 }
 
 /// Copies `from` to `to`, which are a part of a page and a part of a

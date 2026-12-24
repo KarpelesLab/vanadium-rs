@@ -150,15 +150,16 @@ impl Lfsr {
 /// `page` is a page address. The slots are sorted, which [`settle`]
 /// maintains.
 pub(super) fn find(slots: &[Slot], page: u32) -> Option<usize> {
-    let (mut low, mut high) = (0, slots.len());
+    let (mut low, mut high): (usize, usize) = (0, slots.len());
     while low < high {
-        let middle = low + (high - low) / 2;
+        let middle = low.midpoint(high);
         let addr = slots.get(middle)?.addr.get();
         if addr == page {
             return Some(middle);
         }
         if addr < page {
-            low = middle + 1;
+            // `middle` is below `high`: this does not wrap.
+            low = middle.wrapping_add(1);
         } else {
             high = middle;
         }
@@ -209,19 +210,24 @@ pub(super) fn settle(slots: &mut [Slot], index: usize) -> usize {
     };
     let addr = slot.addr.get();
     // The slots below it, once sorted, are those with a lower address.
-    let target = slots
-        .iter()
-        .enumerate()
-        .filter(|&(other, slot)| other != index && slot.addr.get() < addr)
-        .count();
+    // Both numbers count slots: they do not wrap.
+    let (mut target, mut other): (usize, usize) = (0, 0);
+    for slot in slots.iter() {
+        if other != index && slot.addr.get() < addr {
+            target = target.wrapping_add(1);
+        }
+        other = other.wrapping_add(1);
+    }
+    // `at` moves between `index` and `target`, two indices: it does not
+    // wrap either.
     let mut at = index;
     while at > target {
-        at -= 1;
+        at = at.wrapping_sub(1);
         exchange(slots, at);
     }
     while at < target {
         exchange(slots, at);
-        at += 1;
+        at = at.wrapping_add(1);
     }
     target
 }
