@@ -12,11 +12,14 @@
 //! called.
 //!
 //! The input is a list of operations, each with an honest proof from the
-//! full tree or with one that the input spoils. The format and the checks
-//! are in `vanadium_rs_fuzz::merkle`.
+//! full tree or with one that the input spoils. In a second mode the tree
+//! has up to `u32::MAX` equal entries and is kept by the hashes of its
+//! subtrees: the device is checked at the sizes where it must refuse an
+//! insertion, with proofs of 31 nodes. The format and the checks are in
+//! `vanadium_rs_fuzz::merkle`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run merkle -- -max_len=1024
+//! cargo +nightly fuzz run merkle corpus/merkle seeds/merkle -- -max_len=1024
 //! ```
 
 #![no_main]

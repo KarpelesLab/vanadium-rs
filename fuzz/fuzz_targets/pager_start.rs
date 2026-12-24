@@ -15,7 +15,7 @@
 //! and the checks are in `vanadium_rs_fuzz::pager_start`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run pager_start -- -max_len=512
+//! cargo +nightly fuzz run pager_start corpus/pager_start seeds/pager_start -- -max_len=512
 //! ```
 
 #![no_main]

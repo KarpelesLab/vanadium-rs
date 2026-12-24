@@ -17,7 +17,7 @@
 //! `vanadium_rs_fuzz::pager_host`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run pager_host -- -max_len=1602
+//! cargo +nightly fuzz run pager_host corpus/pager_host seeds/pager_host -- -max_len=1602
 //! ```
 
 #![no_main]

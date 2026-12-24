@@ -19,7 +19,7 @@
 //! `vanadium_rs_fuzz::packager`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run packager -- -max_len=512
+//! cargo +nightly fuzz run packager corpus/packager seeds/packager -- -max_len=512
 //! ```
 
 #![no_main]

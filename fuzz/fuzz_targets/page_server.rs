@@ -13,7 +13,7 @@
 //! bytes. The format and the checks are in `vanadium_rs_fuzz::page_server`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run page_server -- -max_len=2048
+//! cargo +nightly fuzz run page_server corpus/page_server seeds/page_server -- -max_len=1300
 //! ```
 
 #![no_main]

@@ -10,12 +10,14 @@
 //! same value; the host-side parser of requests and the device-side
 //! builders agree.
 //!
-//! The input is given as it is to every parser, and its first bytes are
-//! the fields that the builders take. The checks are in
+//! The input is given as it is to every parser. Its first bytes are also
+//! the fields that the builders take, and the number of nodes of a proof
+//! that is made for the parsers: a mutation does not write the 1090 bytes
+//! of a proof that is one node too long. The checks are in
 //! `vanadium_rs_fuzz::wire`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run wire -- -max_len=1500
+//! cargo +nightly fuzz run wire corpus/wire seeds/wire -- -max_len=1500
 //! ```
 
 #![no_main]

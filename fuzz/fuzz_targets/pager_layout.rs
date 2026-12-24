@@ -18,7 +18,7 @@
 //! format and the checks are in `vanadium_rs_fuzz::pager_layout`.
 //!
 //! ```sh
-//! cargo +nightly fuzz run pager_layout -- -max_len=512
+//! cargo +nightly fuzz run pager_layout corpus/pager_layout seeds/pager_layout -- -max_len=512
 //! ```
 
 #![no_main]
