@@ -304,6 +304,11 @@ What exists:
   requests as upstream's VM byte for byte, upstream's applications
   against the host of this repository and the reverse, and hosts that
   lie.
+- **On arbitrary input.** The fuzz targets of
+  [`fuzz/`](../fuzz/README.md) drive the pager against a host that lies,
+  the start on any manifest and signature, the parsers and the tree, and
+  compare each answer with a model
+  ([milestone 9](../ROADMAP.md#9-towards-01)).
 - **With simulated faults, for the Merkle tree.** The
   [campaign](../campaign/README.md) runs the compiled `verify_proof`,
   `insert` and `update` for RV32IMC and ARMv6-M Thumb in a simulator and
@@ -325,8 +330,6 @@ What is missing, in the words of the roadmap where it has them:
   start of an application
   ([milestone 8](../ROADMAP.md#8-fault-injection-evidence));
 - the residual single faults of the Merkle tree, closed or reported;
-- fuzzing of everything the host controls
-  ([milestone 9](../ROADMAP.md#9-towards-01));
 - any fault on hardware, and any side-channel measurement;
 - a review by a person;
 - a real platform. The only one in the repository is the software

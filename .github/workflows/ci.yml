@@ -131,6 +131,57 @@ jobs:
           cargo build --release --target thumbv6m-none-eabi --no-default-features
           cargo build --release --target riscv32imc-unknown-none-elf --no-default-features
 
+  no_panic:
+    name: No panic path (rule 6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pinned: a panic path is a property of the machine code, `core`
+      # included, and with debug-assertions of what this optimizer removes.
+      # Bump it with the MSRV and read the table of check.sh again.
+      - name: Install Rust 1.95
+        uses: dtolnay/rust-toolchain@1.95
+        with:
+          targets: thumbv6m-none-eabi,riscv32imc-unknown-none-elf
+          components: llvm-tools
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: no-panic
+          workspaces: tools/no-panic
+
+      # Bare-metal images that use the whole device side of the crate, for
+      # two targets and every optimization level: none may link a panic.
+      - name: No panic path in a bare-metal image
+        run: tools/no-panic/check.sh
+
+  fuzz_seeds:
+    name: Fuzz targets on their seeds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz-seeds
+          workspaces: fuzz
+
+      # Every seed through its target, without the fuzzer: what each
+      # target checks is a library, and the seeds reach most of what the
+      # long runs reach. The fuzzer itself runs in fuzz.yml.
+      - name: Replay the seeds
+        run: |
+          for target in pager_host pager_start pager_layout packager wire merkle page_server; do
+            cargo run --release --manifest-path fuzz/Cargo.toml --example replay -- \
+              $target fuzz/seeds/$target
+          done
+
   docs:
     name: Docs build (warnings denied)
     runs-on: ubuntu-latest

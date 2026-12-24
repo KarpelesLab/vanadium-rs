@@ -143,6 +143,8 @@ What was derived from which upstream file, and what was changed:
   of vm/tests/hardening/test_programs.h; rewritten.
 - src/testutil.rs (tests only): the two fixed test keys of
   vm/platforms/std/platform_keystore.c.
+- src/bytes.rs, tools/no-panic/, tools/ram-budget/ and fuzz/: new; nothing
+  of upstream is in them.
 
 In host/ (the crate vanadium-rs-host, which is not published):
 

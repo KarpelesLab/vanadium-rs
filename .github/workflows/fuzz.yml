@@ -1,0 +1,62 @@
+name: Fuzz
+
+# A minute of each fuzz target, from its seeds: once a week, and on
+# request. Not on every push: it is eight minutes of a runner, and what a
+# push must not break is checked by the seeds in ci.yml.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: A minute of each target
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust (nightly, for the fuzzer)
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # No sanitizer: the crates have no `unsafe`, and what is looked for
+      # is a panic or an answer that the model of the target does not give.
+      - name: Fuzz
+        working-directory: fuzz
+        run: |
+          while read target max_len; do
+            mkdir -p corpus/$target seeds/$target
+            cargo fuzz run -s none $target corpus/$target seeds/$target -- \
+              -max_total_time=60 -max_len=$max_len -rss_limit_mb=2048
+          done <<EOF
+          pager_host 1602
+          pager_start 512
+          pager_layout 512
+          packager 512
+          wire 1500
+          merkle 1024
+          page_server 1300
+          cpu 4096
+          EOF
+
+      # The input that failed is there.
+      - name: Keep what failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts

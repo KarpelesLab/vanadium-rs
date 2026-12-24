@@ -62,8 +62,11 @@ yet.**
   and have not been faulted, in a simulator or otherwise.
 - **Never on hardware.** No fault was injected in a device, and no
   side-channel measurement was made.
-- **No fuzzing of what the host sends yet.** It is planned in milestone
-  9. The only fuzz target today is the interpreter.
+- **Fuzzed, for what the host sends.** Seven targets in
+  [`fuzz/`](fuzz/README.md) check the answers of the pager, of the
+  start, of the wire format and of the tree against a model, on
+  arbitrary input. The roadmap says how long they ran and what they
+  found.
 
 What the VM is meant to withstand, what it leaves to the platform and to
 the embedder, and what it does not protect against:

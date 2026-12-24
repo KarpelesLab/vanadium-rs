@@ -74,7 +74,16 @@ Line counts include headers and are rounded.
 6. **No panic in the core.** A panic on a device is a reset the attacker
    chose the moment of. Arithmetic on guest or host values is wrapping or
    checked, slices are indexed after a check that returns an error, and
-   milestone 8 checks that no panic path is linked in a bare-metal build.
+   `tools/no-panic/check.sh` checks, in CI, that no panic path is linked
+   in a bare-metal image that uses the whole device side of the crate on
+   inputs the compiler cannot see through: for thumbv6m and riscv32imc,
+   at every optimization level (0, 1, 2, 3, s, z), with and without
+   overflow checks, with and without the `debug` feature. With
+   `debug-assertions` this holds at levels 2 and 3 only: `core` then
+   compiles in the checks of its own preconditions, and at the other
+   levels some stay, in the code of `glitchshield`. The `Debug` and
+   `Display` implementations are not in the image: they go through
+   `core::fmt`.
 7. **Selective hardening, as upstream.** The perimeter is hardened: memory
    mapper, syscall dispatch, page verification, halt state, final verdict.
    Decode, ALU, registers and the program counter stay plain: a fault
@@ -232,7 +241,8 @@ Verified:
   sections alone; two million random guests were compared once with
   upstream's harness;
 - no panic path is linked in a bare-metal build of a machine that runs an
-  opaque program.
+  opaque program: see rule 6 for the builds, which are now those of the
+  whole device side.
 
 Not measured yet: what the hardening is worth under faults. That is
 milestone 8.
@@ -576,9 +586,24 @@ published, and both are gated.
 
 ## 9. Towards 0.1
 
-- [ ] Fuzzing of everything the host controls: manifest, page responses,
+- [x] Fuzzing of everything the host controls: manifest, page responses,
       proofs, receive replies. The host is the adversary of the threat
       model; a response must be accepted or refused, never crash the VM.
+      Seven targets in `fuzz/`, beside the one of the interpreter, each
+      with a model that says what the answer must be, not only that
+      nothing panics: the pager against a host that lies
+      (`pager_host`), the start on any manifest and signature
+      (`pager_start`), an honest host on any layout that a start accepts
+      (`pager_layout`), the packager, the wire format, the tree of the
+      device against the full tree, and the page server. 10 to 60
+      minutes each, 51 million runs in all, on the seeds of `fuzz/seeds`.
+      They found one defect: a manifest of which two sections share a
+      page was started, and the pager then stopped on an honest host
+      with the error that it keeps for a fault. Such a manifest is now
+      refused (decision 9). Each target was also run against 46
+      deliberate defects of the crates, one at a time, and found each.
+      CI replays the seeds on every push, and runs the fuzzer for a
+      minute a target once a week (`.github/workflows/fuzz.yml`).
 - [x] RAM budget measured on a bare-metal build and compared with rule 3:
       `docs/ram-budget.md`, with `tools/ram-budget/measure.sh` to measure
       it again. The VM with its default caches is 5 064 bytes
