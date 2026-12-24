@@ -45,8 +45,19 @@
 //! * A new root is read back and compared with the digest it was made
 //!   from, and so is a new last entry: a store that did not happen is
 //!   reported, not left for the next proof to trip on.
+//! * A block that writes the state ends by asserting the decision it was
+//!   entered on. [`gs_if!`] checks the decision on the way in, and a fault
+//!   can land behind that check: a branch whose target changed by one
+//!   bit, a jump that was skipped, a call through a stale return address.
+//!   The state is then written for a request that is refused; the
+//!   assertion at the end of the block is what such a fault meets (kind
+//!   S1 of the campaign).
 //! * Each operation records its answer in the [`FlowSig`] of its caller,
 //!   see below.
+//!
+//! The kinds of faults that the comments name (A1 to A6, S1, S2) are those
+//! of `campaign/README.md`, which lists what was measured, what each
+//! check closed and what still succeeds.
 //!
 //! The loops over the nodes of a proof are plain, as upstream's: a round
 //! that is skipped gives another digest, which is a refusal when the
@@ -355,6 +366,8 @@ impl MerkleTree {
             gs_if!((was_last) {
                 self.set_last_entry(new);
             });
+            // Entered without its decision, the block ends here (S1).
+            ok.assert_true();
         });
 
         flow.grant(STEP_UPDATE, ok);
@@ -373,6 +386,8 @@ impl MerkleTree {
             self.set_root(&root);
             self.set_last_entry(entry);
             self.size.set(1);
+            // Entered without its decision, the block ends here (S1).
+            empty.assert_true();
             // The answer is the decision that led here, not a constant.
             return empty;
         });
@@ -419,6 +434,8 @@ impl MerkleTree {
                 self.set_last_entry(entry);
                 self.size.inc();
                 self.size.verify();
+                // Entered without its decision, the block ends here (S1).
+                ok.assert_true();
 
                 return ok;
             });
