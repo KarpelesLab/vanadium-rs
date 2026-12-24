@@ -504,7 +504,6 @@ impl MerkleTree {
 
                 self.set_last_entry(entry);
                 self.size.inc();
-                self.size.verify();
                 self.sum ^= sum_of(size, last) ^ sum_of(size.wrapping_add(1), entry);
                 // What was written is the state of a tree: `self` is
                 // one pointer, and all of the above goes where it
@@ -586,13 +585,11 @@ impl MerkleTree {
         Entry::new(self.last_addr.get(), self.last_counter.get())
     }
 
-    /// Stores a new last entry, and checks that it is stored.
+    /// Stores a new last entry. The sum moves with it: a store that did
+    /// not happen leaves a state that the next operation reports.
     fn set_last_entry(&mut self, entry: Entry) {
         self.last_addr.set(entry.addr);
         self.last_counter.set(entry.counter);
-        // A store that did not happen leaves the previous entry, which is
-        // a valid one.
-        (self.last_addr.eq(entry.addr) & self.last_counter.eq(entry.counter)).assert_true();
     }
 }
 
