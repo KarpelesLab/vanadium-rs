@@ -3,13 +3,16 @@
 The device has one party to talk to, the host, and the host is the
 attacker: it stores the pages of the guest, and answers every request with
 the bytes it likes. These targets play that host, and check the parts that
-its bytes go through.
+its bytes go through. Two of them run the machine as a whole: a guest,
+its system calls, and the host on the other side.
 
 ## The targets
 
 | Target | What runs | Property |
 |---|---|---|
-| `pager_host` | A session of the pager against an honest `PageServer` whose replies the input tampers with. | An access that succeeds gives the bytes that the package provided or that the guest wrote. A reply that the host spoiled is refused with the documented error, and the pager is then in the documented state. |
+| `vm` | A guest that the input describes, on `vm::Vm` with `Syscall::UPSTREAM` and an honest host, in one call and again, after a reset, in slices. The same guest on a plain model of the machine, and on `flat::Flat`. | The VM does what the model does: the same verdict (the exit code, or the cause and the detail of the stop), registers, bytes sent, debug text and refusal. The exit request reaches the host, with that code, exactly when the verdict says exited, and nothing reaches it after a stop. A budget that is spent leaves a run that goes on, and a reset then a start give the same run. The flat machine agrees as far as the two are documented to. |
+| `vm_host` | The same guest on a host that spoils the reply to some exchanges of the session. | The run ends as the honest one does, or the guest is stopped at the instruction whose access could not be served, with the documented cause, and no exit request leaves the device: never another exit code, never other bytes sent than the start of what the honest run sends. A reset and an honest start then give the honest run. |
+| `pager_host` | A session of the pager against an honest `PageServer` whose replies the input tampers with, on a platform that follows its documentation or on one that reports any length. | An access that succeeds gives the bytes that the package provided or that the guest wrote. A reply that the host spoiled is refused with the documented error, and the pager is then in the documented state. |
 | `pager_start` | `Pager::start` on any reply to the manifest request and any signature, then a few operations. | A start succeeds exactly when the signature verifies and the fields pass the documented checks, which the target does again on its own. A refusal is the documented one. |
 | `pager_layout` | The pager with an honest host, on any manifest. | Whatever the sections are (adjacent, one inside another, cut inside a page, at the ends of the address space), the guest reads what was provided and what it wrote. |
 | `packager` | `Package::build` on any specification, then the pager on the package. | The packager refuses what its documentation refuses and builds the package that it describes: manifest, signed bytes, pages, MACs, tree. |
@@ -28,15 +31,20 @@ installs one that aborts: a call is a crash.
   check. Its doc comment says what the target checks.
 * `src/` is a library with the checks, one module for each target, and
   what they share: the reader of the input, a model of guest memory, the
-  edits of a reply. The format of each input is in the documentation of
-  its module.
+  edits of a reply, the dishonest host that makes them (`dishonest.rs`),
+  a platform that reports any length (`lengths.rs`), the guest of the two
+  targets on the whole machine (`guest.rs`) and the model of that machine
+  (`model.rs`). The format of each input is in the documentation of its
+  module.
 * `examples/replay.rs` runs inputs through a target without the fuzzer, on
   a stable toolchain.
 * `examples/seeds.rs` writes the seeds from the fields of each format, and
   runs each through its target first.
 * `seeds/<target>/` holds the seeds: small inputs that reach far. An
   honest session, old versions of a page served again, a page of an
-  earlier launch, a forged counter, a commit that is not acknowledged.
+  earlier launch, a forged counter, a commit that is not acknowledged; a
+  guest that hashes, one that corrupts its hash context, one for each
+  limit of a system call and for each cause of a stop.
 * `corpus/`, `artifacts/` and `coverage/` are what the fuzzer writes. They
   are not committed.
 
@@ -61,6 +69,8 @@ read. `-max_len` is the longest input that the target reads:
 
 | Target | `-max_len` |
 |---|---|
+| `vm` | 964 |
+| `vm_host` | 982 |
 | `pager_host` | 1602 |
 | `pager_start`, `pager_layout`, `packager` | 512 |
 | `wire` | 1500 |
@@ -106,6 +116,68 @@ The other targets follow the same idea: a manifest is the difference from
 a valid one, a section is in one of four regions so that sections often
 touch, a request to the page server is built from fields so that a commit
 is often the next version of a page.
+
+A guest of random bytes stops at its first instruction. The input of `vm`
+and `vm_host` is a list of records of six bytes, each of which is one
+thing that a guest does: a register takes an address near a bound of a
+section, or a value near a limit of a system call (512, 1023, 1349, 4096,
+136, 400, each with its neighbours); a load or a store goes through such
+a register; a system call is made with such arguments, under one of
+upstream's nine numbers or one that no table holds; a hash context is
+written at the offset of one of its fields; a branch goes a few
+instructions back or forth. One bit of a record puts its address in a
+scratch area of the guest, so that the start of a hash, its updates and
+its digest meet there. Two kinds of records are words as the input has
+them, so that every instruction can still be made. The code is laid
+out in one of three applications: sections apart, sections that touch
+from address 0, and one without initialized data whose stack starts in
+the middle of a page.
+
+## The machine as a whole
+
+`vm` has three machines run the same guest.
+
+* **The model** (`src/model.rs`) is the reference. It is a processor, the
+  plain model of guest memory, and the list of what the guest told the
+  host: no cache, no key, no host, no hardening. The nine system calls
+  are written again there from the documentation of `ecall`, with a
+  Keccak-256 of its own, which `examples/seeds.rs` checks against known
+  digests; so are the causes and the details of a stop, from the table of
+  the documentation of `vm`. A defect of a handler shows as a difference,
+  which a comparison of two machines that share the handlers would not
+  give.
+* **The streaming VM** is compared with the model after each call of
+  `run`: once for the whole guest, and after every slice of a second
+  launch whose budgets the input chooses. What the device commits in a
+  slice must decrypt to a content that the model had in that page during
+  the slice.
+* **The flat machine** runs the guest for as many instructions as the two
+  machines are documented to agree on, and must then be where the model
+  is, its sections included. The model works out where that ends, access
+  by access: an access of the processor over two pages, an instruction
+  outside the code or at an odd address, a buffer over two sections that
+  touch, a buffer of no byte at an address of no section, and a receive
+  that the host does not answer with exactly what was asked for. Each is
+  what the documentation of `flat` and of `vm` says of its memory; the
+  decisions 8 and 9 of the roadmap say where each machine leaves
+  upstream.
+
+One part is shared by the three: the interpreter. The model executes an
+instruction with `Cpu::execute`. These targets say nothing of the
+decoding and of the arithmetic; the target `cpu` and the tests of the
+interpreter (`tests/cpu_oracle.rs`, `tests/riscv_tests.rs`) do.
+
+The memory of the VM cannot be read from outside. It is seen through what
+the guest loads, sends and hashes, and through the pages that leave a
+cache.
+
+In `vm_host` the VM runs one instruction at a time beside the model, and
+the target works out for each exchange what the pager must make of the
+reply, as `pager_host` does. A lie is to one exchange of a class, counted
+over the session: the manifest, the pages of the code, the writeable
+pages, the commits, the sends, the receives, the exit request. What a
+receive gets is the host's to choose, so a lie on a receive is one that
+the pager refuses: a transport error, or more bytes than were asked for.
 
 ## What counts as written when an operation fails
 
@@ -226,6 +298,75 @@ Three things came out of this:
   target can find it: a start erases them again, so no call shows the
   difference. The defect of the table leaves them in both.
 
+### The two targets on the whole machine
+
+`vm` and `vm_host` were added later, and checked the same way against
+twenty defects of `src/vm.rs`, `src/vm/run.rs`, `src/ecall.rs`,
+`src/ecall/keccak.rs`, `src/ecall/demo.rs`, `src/halt.rs`, `src/pager.rs`
+and `src/flat.rs`, each alone and none kept. A run from nothing had 90
+seconds and a run from the seeds 40.
+
+| Defect | `vm`, from nothing | `vm`, from the seeds | `vm_host`, from nothing | `vm_host`, from the seeds |
+|---|---|---|---|---|
+| the exit request is sent for a guest that was stopped | 0.1 s, 2,045 runs | in the seeds | 0.0 s, 2,561 runs | in the seeds |
+| a send drops its last byte | 0.7 s, 9,774 runs | in the seeds | 0.7 s, 21,657 runs | in the seeds |
+| a receive whose reply is refused answers 0, and the guest goes on | not in 90 s | not in 40 s | 2.0 s, 49,601 runs | in the seeds |
+| the cause `Buffer` is not latched | 0.1 s, 2,079 runs | in the seeds | 0.2 s, 7,088 runs | in the seeds |
+| a budget lets one instruction more run | 0.0 s, 31 runs | in the seeds | 0.0 s, 2,378 runs | in the seeds |
+| the result of a call is written to `a1` | 0.1 s, 2,128 runs | in the seeds | 0.6 s, 15,793 runs | in the seeds |
+| a hash context is accepted with 136 bytes waiting | not in 90 s | in the seeds | not in 90 s | in the seeds |
+| the bytes after the block of a hash context are not checked | not in 90 s | in the seeds | not in 90 s | in the seeds |
+| an update that ends with a block does not absorb it | 14.3 s, 116,755 runs | in the seeds | 52.3 s, 323,760 runs | in the seeds |
+| `reverse` takes 4,097 bytes | 6.1 s, 66,378 runs | in the seeds | not in 90 s | in the seeds |
+| `reverse` does not write its middle byte back | 3.8 s, 46,663 runs | in the seeds | 28.7 s, 226,769 runs | in the seeds |
+| a receive asks the host for 1,348 bytes at most | 0.8 s, 9,490 runs | in the seeds | 0.5 s, 15,596 runs | in the seeds |
+| a receive into a buffer that cannot be written answers the size asked for | 0.4 s, 5,718 runs | in the seeds | 0.9 s, 26,850 runs | in the seeds |
+| a reset keeps the registers of the guest | 0.0 s, 35 runs | in the seeds | 0.0 s, 2,465 runs | in the seeds |
+| the detail of a stop in a call is the address after it | 0.3 s, 3,972 runs | in the seeds | 0.5 s, 16,489 runs | in the seeds |
+| the refusal of the pager is not kept | 0.2 s, 2,218 runs | in the seeds | 0.0 s, 2,393 runs | in the seeds |
+| `exited_with` is true for any code | 0.0 s, 72 runs | in the seeds | 0.0 s, 2,208 runs | in the seeds |
+| a page that leaves the first slot of a cache is not committed | 5.6 s, 67,195 runs | in the seeds | 3.8 s, 71,785 runs | in the seeds |
+| the flat machine gives every receive the start of its input | 8.7 s, 82,975 runs | in the seeds | not in 90 s | not in 40 s |
+| the flat machine refuses a 16-bit instruction in the last two bytes of a section | 7.0 s, 78,705 runs | in the seeds | not in 90 s | not in 40 s |
+
+Every one of the twenty fails on a seed of at least one target, without
+the fuzzer: 19 on the seeds of `vm` and 18 on those of `vm_host`. What a
+target does not find is what it does not look at. The host of `vm` is
+honest and refuses no reply, and `vm_host` does not run the flat machine.
+
+From nothing, `vm` found 17 of them in at most 15 seconds and `vm_host`
+15 in at most 53. A guest that corrupts its hash context so that only one
+check refuses it is three records that agree: a start, a store of one
+value into one field, and an update or a digest, at one address. The
+fuzzer did not write it in 90 seconds, on either target; in another run,
+of 150 seconds, both found the context whose last bytes are not checked,
+after 46 and 64 seconds. `vm_host` did not find the `reverse` of 4,097
+bytes either. The seeds have these guests, and the two jobs of "In CI"
+start from the seeds.
+
+Five things came out of this:
+
+* `vm_host` first missed the reset that keeps the registers: it never
+  reset a VM that had run. After a stop it now resets the VM, starts it
+  on an honest host and runs the honest run to its end.
+* `vm_host` first missed the context that is accepted with 136 bytes
+  waiting, in 150 seconds, and took 98 seconds for the one whose last
+  bytes are not checked: none of its seeds had a guest that writes into
+  its context. Every guest of `vm` is now a seed of `vm_host`, with a
+  host that tells no lie.
+* `vm` found the receive of the flat machine by fuzzing, after 3 seconds
+  in one run and 15 in another, and no seed did: the host of the seed
+  with the receives gives less than is asked for, and the flat machine is
+  not compared from there on. The seed `receives_whole` is the same guest
+  on a host that has it all.
+* Neither found `reverse` without its middle byte on a seed: the seed
+  `reverse_code_byte` reverses one byte of the code.
+* The three defects of the hash context were missed from nothing by both
+  targets, in a minute. A record can since name the scratch area of the
+  guest with one bit, so that three records meet at one address without
+  two equal bytes each. The fuzzer then found two of the three in one run
+  and one in another: it helps, and does not replace the seeds.
+
 ## Runs
 
 These runs are of 24 December 2026, on Linux x86_64, with the device and
@@ -257,6 +398,60 @@ corrected. `cpu` has no seed.
 
 Every corpus was then run once under AddressSanitizer, which reported
 nothing.
+
+`vm` and `vm_host` were added later the same day and run with the crates
+of commit `36cfe9e`, as was `pager_host` with the platform that reports
+any length: one worker each, from the seeds, with no sanitizer.
+
+| Target | Workers, time | Runs | `cov` | `ft` | Corpus | Failures |
+|---|---|---|---|---|---|---|
+| `vm` | 1 × 10 min | 1,761,814 | 2,797 | 13,013 | 2,615 | none |
+| `vm_host` | 1 × 10 min | 1,630,017 | 2,905 | 14,508 | 2,920 | none |
+| `pager_host` | 1 × 10 min | 1,878,431 | 2,119 | 13,598 | 2,365 | none |
+
+The three corpora were then run once under AddressSanitizer, which
+reported nothing.
+
+Nothing was found in the device crate by these three runs, nor by the
+runs made while the targets were written: the VM did what the model does
+in every run, and the flat machine did wherever the two are documented
+to agree. `host/tests/fuzz_regressions.rs` has no new test.
+
+## The lengths that a platform reports
+
+`Platform::exchange` returns the length of the reply. The pager checks it
+against its buffer in six places, one for each kind of reply, and none of
+them was reached: `SoftwarePlatform` makes a transport error of a reply
+that is longer than the buffer, and so does `PageServer` under a tamper
+hook.
+
+`AnyLength` (`src/lengths.rs`) wraps the software platform and reports
+the length that the host of the target claims, whatever the buffer holds;
+nothing is written past the buffer. The lengths are the reply's own,
+65,536, 2^32 − 1 and the largest `usize`. A session of `pager_host` or of
+`vm_host` uses it when bit 7 of its first byte is set, and the over-long
+reply must then be refused with `Response`, where the other platform
+gives `Transport`.
+
+The refusing branch of each of the six checks is reached by the seed
+`lengths` of `pager_host` alone: the manifest, a receive, a notice, a
+page, the commit of a page that the tree has, and the commit that creates
+a page. The seeds `long_*` of `vm_host` reach the six through the VM. A
+notice is a send, which stops the guest, or the exit request, and what
+the pager makes of the reply to that one the VM does not read: the guest
+has left, with its code.
+
+Measured as in "Coverage", in `src/pager.rs` at commit `36cfe9e`, as the
+number of times that the branch that refuses was taken:
+
+| Line | Reply | Seeds of `pager_host` before | Seeds of `pager_host` | Seeds of `vm_host` | Seeds and corpus of `pager_host` after ten minutes |
+|---|---|---|---|---|---|
+| 473 | the manifest | 0 | 2 | 2 | 184 |
+| 785 | a receive | 0 | 1 | 1 | 66 |
+| 827 | a notice | 0 | 2 | 2 | 144 |
+| 987 | a page | 0 | 3 | 2 | 147 |
+| 1114 | a commit | 0 | 1 | 1 | 29 |
+| 1174 | the commit that creates a page | 0 | 1 | 1 | 50 |
 
 ## Coverage
 
@@ -295,6 +490,46 @@ left out:
 | `src/wire/request.rs` | 19 of 19 | 140 of 147 | 121 of 121 |
 | `src/wire/response.rs` | 15 of 15 | 104 of 104 | 88 of 88 |
 
+What the seeds and the corpora of `vm` and `vm_host` reach, at commit
+`36cfe9e`:
+
+| File | Functions | Regions | Lines |
+|---|---|---|---|
+| `src/vm.rs` | 29 of 34 | 181 of 197 | 158 of 174 |
+| `src/vm/run.rs` | 1 of 1 | 30 of 30 | 26 of 26 |
+| `src/halt.rs` | 13 of 14 | 83 of 87 | 78 of 82 |
+| `src/ecall.rs` | 8 of 13 | 73 of 93 | 64 of 83 |
+| `src/ecall/debug.rs` | 3 of 3 | 25 of 27 | 17 of 18 |
+| `src/ecall/demo.rs` | 2 of 2 | 59 of 61 | 40 of 42 |
+| `src/ecall/keccak.rs` | 15 of 15 | 214 of 234 | 163 of 173 |
+| `src/flat.rs` | 31 of 32 | 247 of 264 | 199 of 214 |
+| `src/cpu.rs` | 38 of 39 | 442 of 448 | 243 of 249 |
+| `src/cpu/decode.rs` | 10 of 10 | 136 of 138 | 130 of 132 |
+| `src/cpu/fields.rs` | 28 of 28 | 126 of 126 | 99 of 99 |
+| `src/pager.rs` | 44 of 46 | 674 of 727 | 556 of 580 |
+
+What is not reached there:
+
+* in `src/vm.rs`: `into_platform`, the two `Debug`, the two accessors of
+  the platform that only a handler of another table would call, and the
+  stop of a run that has halted already;
+* in `src/halt.rs`: `Default`, and the cause that comes to a run that has
+  halted already. No path of the VM latches two causes;
+* in `src/ecall.rs`: what a table of one's own is made with (`new`,
+  `number`, `Clone`, `Debug`), the `debug` that a machine has when it
+  keeps no text, and the candidate that is authorized and not in the
+  table. These targets run `Syscall::UPSTREAM` and nothing else;
+* in the three handlers and in the Keccak permutation: the branches that
+  the source marks as not reached, which bound a copy a second time in
+  the hardened domain or name a slice that is always there;
+* in `src/flat.rs`: `halt`, such branches, and the receive that asks for
+  more than the input has left. The VM gives what the host has where the
+  flat machine gives nothing, and the comparison ends before it;
+* in `src/cpu.rs` and `src/cpu/decode.rs`: `Default`, the division of
+  the most negative number by -1 and its remainder, `fence.tso`, and a
+  system instruction that is neither `ecall` nor `ebreak`. The
+  interpreter is the subject of `cpu`, not of these targets.
+
 In `src/pager.rs`, two functions are never called: the `Default` and the
 `Debug` of `Pager`. The regions that are not reached are:
 
@@ -306,9 +541,8 @@ In `src/pager.rs`, two functions are never called: the `Default` and the
 * `CounterExhausted`: one page would have to be committed 2^32 times in
   one launch;
 * the six places where the platform reports a reply longer than the
-  buffer it was given. `SoftwarePlatform` turns such a reply into a
-  transport error, so the pager never sees the length. A platform of the
-  fuzz crate that reported it would reach them;
+  buffer it was given, at the time of that table. They are reached since:
+  see "The lengths that a platform reports";
 * the conversion of a size to `usize`, which cannot fail where a `usize`
   holds 32 bits.
 
@@ -318,17 +552,18 @@ Two jobs would do.
 
 With the tests, on the stable toolchain: every seed through its target,
 without the fuzzer. It takes less than a second once the crate is built,
-and fails on 44 of the 46 defects of the table above.
+and fails on 44 of the 46 defects of the first table above, and on all
+twenty of the second.
 
 ```sh
-for target in pager_host pager_start pager_layout packager wire merkle page_server; do
+for target in vm vm_host pager_host pager_start pager_layout packager wire merkle page_server; do
     cargo run --release --manifest-path fuzz/Cargo.toml --example replay -- \
         $target fuzz/seeds/$target
 done
 ```
 
 On nightly, with `cargo-fuzz`: a minute of each target from the seeds,
-eight minutes in all, after a build that took 28 seconds here with eight
+ten minutes in all, after a build that took 28 seconds here with eight
 jobs. In a first run of `pager_host` from the seeds alone, a minute
 reached 2,044 of the 2,060 edges that thirty minutes reached, and the
 fuzzer found the defects that the seeds let through in five seconds at
@@ -342,6 +577,8 @@ while read target max_len; do
     cargo +nightly fuzz run -s none $target corpus/$target seeds/$target -- \
         -max_total_time=60 -max_len=$max_len -rss_limit_mb=2048
 done <<EOF
+vm 964
+vm_host 982
 pager_host 1602
 pager_start 512
 pager_layout 512
