@@ -27,6 +27,17 @@
 //! and `vanadium_vm.h`: the harness upstream hardens and attacks. The
 //! streaming machine has the same perimeter on pages that the host keeps.
 //!
+//! It is a machine for tests, as upstream's harness is, and not one for
+//! a device: it has the memory that its caller lends and the three
+//! buffers above, and no place for a state of the embedder that a system
+//! call would reach. A handler on it has the
+//! registers and the memory of the guest. A device runs [`Vm`], whose
+//! handlers reach the platform; an embedder that wants the interpreter
+//! on a memory of its own writes its machine, with [`Bus`], [`Machine`]
+//! and [`ecall::dispatch`], as this module does.
+//!
+//! [`Vm`]: crate::vm::Vm
+//!
 //! ```
 //! use glitchshield::{FlowSig, Sealed, gs_if};
 //! use vanadium_rs::cpu::{Cpu, reg};

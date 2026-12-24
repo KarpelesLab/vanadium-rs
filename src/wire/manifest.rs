@@ -33,6 +33,9 @@ pub const MANIFEST_SIZE: usize = 4
     + Entry::SIZE;
 
 /// One of the three sections of guest memory.
+///
+/// The manifest has these three, [`SECTION_COUNT`] of them: a fourth is
+/// another format of the manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionId {
     /// The code: read-only, its pages are never committed.

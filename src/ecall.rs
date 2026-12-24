@@ -316,6 +316,25 @@ pub trait Machine {
 /// A handler does not panic, and takes every size from the guest for
 /// what it is: see [`reverse`] for one that keeps guest bytes on the host
 /// side.
+///
+/// # The state of a handler
+///
+/// A handler is a plain function, not a closure: a table is a constant,
+/// and the dispatch calls what it finds there at an index that it has
+/// authorized. What a call needs besides the registers and guest memory
+/// is in the machine `M` that it is called on, and nowhere else:
+///
+/// * on the streaming VM the machine is
+///   [`Paged`](crate::vm::Paged), and the state of the embedder is in its
+///   platform, which a handler reaches with
+///   [`Paged::platform_mut`](crate::vm::Paged::platform_mut);
+/// * the flat machine, [`Flat`](crate::flat::Flat), has no place for it:
+///   it is the port of upstream's test harness;
+/// * an embedder that wants the calls on a machine of its own implements
+///   [`Machine`] for it, and its handlers have all of it.
+///
+/// This is the API that is meant to stay: a handler will not be given
+/// another argument.
 pub type Handler<M> = fn(&mut M, &mut Cpu) -> Result<(), Trap>;
 
 /// A system call: its number and its handler. A machine has a table of

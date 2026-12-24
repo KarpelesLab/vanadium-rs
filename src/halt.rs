@@ -137,6 +137,12 @@ impl State {
 }
 
 /// How a run ended, or where it is: the plain reading of a [`Verdict`].
+///
+/// The four cases are all there are, and a `match` on them needs no arm
+/// for another: a run was not started, is running, has exited or was
+/// stopped. What can grow is the list of the causes of a stop: [`Trap`]
+/// may be given one more, and a `match` on the cause has an arm for those
+/// that it does not know, which all say that the guest was stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The run was never started.

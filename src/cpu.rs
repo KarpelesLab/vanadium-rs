@@ -109,7 +109,7 @@ pub mod reg {
     pub const T6: usize = 31;
 }
 
-/// Size of a load or of a store.
+/// Size of a load or of a store. RV32 has these three and no other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
     /// 1 byte.
@@ -142,6 +142,11 @@ impl Width {
 /// This is a plain value, for control flow and for diagnostics. The
 /// verdict of a run is the machine's to keep, in a form a fault cannot
 /// rewrite.
+///
+/// The list can grow: a `match` on a trap outside of this crate has an
+/// arm for the causes that it does not know. They all stop the guest,
+/// and what an embedder acts on is not the cause: it is whether the guest
+/// exited, which the verdict says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Trap {

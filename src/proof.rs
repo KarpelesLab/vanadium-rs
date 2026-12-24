@@ -62,7 +62,7 @@ pub const PROOF_NODE_SIZE: usize = 1 + SHA256_SIZE;
 /// [`MAX_PROOF_NODES`] nodes.
 pub const MAX_PROOF_SIZE: usize = 1 + MAX_PROOF_NODES * PROOF_NODE_SIZE;
 
-/// On which side of its parent a proof node is.
+/// On which side of its parent a proof node is: one of two, for good.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// The node is the left child: the running digest goes on the right.

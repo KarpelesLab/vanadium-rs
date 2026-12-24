@@ -20,10 +20,15 @@ tested code of the repository it comes from.
 | 4 | The reaction to a detected fault | [The glitch handler](#the-glitch-handler) |
 
 The crate is `no_std`, does not allocate, and depends on
-[`glitchshield`](https://crates.io/crates/glitchshield) 0.2 only. Your
-crate depends on `glitchshield` too: `GsBool`, `FlowSig`, `Sealed` and
-`gs_if!` are part of the API below. There is no API stability before 0.1:
-pin the version you build with.
+[`glitchshield`](https://crates.io/crates/glitchshield) 0.2 only.
+`GsBool`, `FlowSig`, `Sealed` and `gs_if!` are part of the API below:
+the crate re-exports `glitchshield` as `vanadium_rs::glitchshield`, which
+is always the version it was built with, and your crate can use it from
+there or depend on the same version itself, as the examples of this page
+do. There is no API stability before 0.1: pin the version you build
+with. What is meant to stay stable after that, and what can grow, is
+under "Stability" in the documentation of the crate
+([`src/lib.rs`](../src/lib.rs)).
 
 The other side is not in the crate: a host that serves the pages, and
 whoever signs applications and provisions them for a device. `host/` has
@@ -91,10 +96,13 @@ example of one: the choice is open in the roadmap
 
 `signature` is what you gave to `Vm::start`. The host protocol has no
 message for it: your device gets it by its own means. `manifest_verify`
-is also the one place where your code sees the manifest that the VM is
-about to accept, since the VM does not hand it out: a platform that needs
-the name, the version or the hash of the application reads them there,
-with [`vanadium_rs::wire::Manifest::parse`](../src/wire/manifest.rs).
+sees the bytes of a manifest before anything is decided on them, and can
+read them with
+[`vanadium_rs::wire::Manifest::parse`](../src/wire/manifest.rs). The
+code that needs to know which application was started does not read it
+there: `Vm::start` returns the name, the version and the hash of the
+manifest that it accepted. See
+[Which application](#which-application).
 
 ### Implementations to read
 
@@ -123,6 +131,12 @@ stays. A VM made at run time is built on the stack and moved, which costs
 more than its size in stack once, and a VM that is moved after its start
 leaves a copy of its keys where it was. A `static` VM is never dropped:
 its keys are erased when you call `reset`.
+
+A `static` VM costs its size twice. The value that `Vm::new` makes is not
+all zeros, so the VM is in `.data` and not in `.bss`: its bytes are in
+RAM, 5 064 of them with the default caches, and their initial value is in
+the flash of the image as well, where the startup code copies it from.
+The [RAM budget](ram-budget.md#a-static-vm-is-in-data) measured it.
 
 **The cache sizes.** `CODE`, `STACK` and `DATA` are the numbers of page
 slots of the three caches, 4 each unless the type says otherwise. With
@@ -192,10 +206,12 @@ Line by line:
   has the platform check it against `signature`, checks that it describes
   an application this VM runs, derives the keys, and only then latches
   the run as running. If all of it was accepted it records `STEP_START`
-  in `flow`. On `Err` the VM is as it was and the host was told nothing.
-  The errors are those of `PagerError`: `Transport`, `Response`,
-  `Signature`, `Manifest`, `NoSeed`, and `AlreadyStarted` for a VM that
-  was not reset since its last start.
+  in `flow`, and returns a `Start`: which application that manifest
+  names, which this example does not look at. On `Err` the VM is as it
+  was and the host was told nothing. The errors are those of
+  `PagerError`: `Transport`, `Response`, `Signature`, `Manifest`,
+  `NoSeed`, and `AlreadyStarted` for a VM that was not reset since its
+  last start.
 - **`vm.run(table, None, &mut flow)`** executes the guest until it halts
   and returns the `Verdict`. It records `STEP_EXIT` in `flow` if the
   guest called exit, and a refusal otherwise.
@@ -226,6 +242,65 @@ What to keep from it:
 - **The code is the guest's.** The verdict says what the guest passed to
   exit. The [threat model](threat-model.md#what-is-not-protected) says
   what that is worth.
+
+### Which application
+
+The `Start` that `vm.start` returns has the name, the version and the
+hash of the application, as the manifest that was accepted gives them:
+`name()`, `version()` and `app_hash()`. The first two are the fields of
+the manifest, whole: upstream's tools write a C string in each, padded
+with zeros. Nothing is returned for a start that is refused, and the VM
+keeps none of it: keep what you need.
+
+They are what the signer wrote. The VM does not hash the pages of an
+application to compare: it checks the MAC of each page under a key that
+is derived from this hash and from the seed of the device. And they are
+plain bytes: showing a name to the user is a plain use. A device that
+does something for one application only decides it in the hardened
+domain, and makes the decision one of the steps that its action is sealed
+under. This is the example of the documentation of `Start`, in
+[`src/pager.rs`](../src/pager.rs):
+
+```rust
+use glitchshield::consts::ENUM_16;
+use glitchshield::{FlowSig, Sealed, ct, gs_if};
+use vanadium_rs::ecall::Syscall;
+use vanadium_rs::platform::Platform;
+use vanadium_rs::vm::{STEP_EXIT, STEP_START, Vm};
+
+/// A step of the embedder: the application is the one that this
+/// device releases something for.
+const STEP_APPLICATION: u32 = ENUM_16;
+
+/// What is released when that application exits with code 0.
+const RELEASED: Sealed =
+    FlowSig::seal(&[STEP_START, STEP_APPLICATION, STEP_EXIT], 0x5EA1_ED00);
+
+fn launch<P: Platform>(vm: &mut Vm<P>, signature: &[u8], expected: &[u8; 32]) -> Option<u32> {
+    let mut flow = FlowSig::new();
+    let start = vm.start(signature, &mut flow).ok()?;
+
+    let known = ct::eq(start.app_hash(), expected);
+    flow.grant(STEP_APPLICATION, known);
+    gs_if!((known) {} else {
+        // Another application, signed as well: not run here.
+        vm.reset();
+        return None;
+    });
+
+    let verdict = vm.run(Syscall::UPSTREAM, None, &mut flow);
+    vm.reset();
+    gs_if!((verdict.exited_with(0)) {
+        Some(flow.unseal(RELEASED))
+    } else {
+        None
+    })
+}
+```
+
+The identifier of a step of your own is a constant of
+`glitchshield::consts` that is neither `STEP_START` nor `STEP_EXIT`, the
+two steps that the VM records in the signature of its caller.
 
 ### With a budget
 
@@ -305,6 +380,18 @@ fn table<P: Platform>() -> [Syscall<Paged<P>>; 3] {
     ]
 }
 ```
+
+**Where the state of your calls lives.** A handler is a plain function,
+not a closure, and a table is a constant: what a call needs besides the
+registers and guest memory is in the machine it is called on. On the VM
+that is your platform, which the handler reaches with `platform_mut()`:
+a counter, a key slot, a display are fields of the type that implements
+`Platform`. The crate has no other place for it, and this is the API
+that is meant to stay. The flat machine of `vanadium_rs::flat` has none
+at all: it is the port of upstream's test harness, on memory that the
+caller lends, and not a machine for a device. A device that wants the
+interpreter on memory of its own writes its machine: `cpu::Bus` and
+`ecall::Machine` on its type, and `ecall::dispatch` on its table.
 
 Rules for a handler:
 
@@ -545,16 +632,18 @@ handler.
 
 ## How this page is checked
 
-Every block marked as Rust on this page is a documentation test of a
-scratch crate that depends on `vanadium-rs`, `vanadium-rs-host` and
-`glitchshield` and has this file as its documentation:
+Every block marked as Rust on this page is a documentation test of
+`host/`, which depends on `vanadium-rs` and `glitchshield` and has this
+file as the documentation of a module that is only there for these
+tests ([`host/src/lib.rs`](../host/src/lib.rs)):
 
 ```text
-#![doc = include_str!("../docs/integration.md")]
+#[cfg(doctest)]
+#[doc = include_str!("../../docs/integration.md")]
+mod integration_guide {}
 ```
 
-`cargo test --doc` on that crate compiles each block and runs it; the
-program of [In one process](#in-one-process) is run with its assertions.
-This was done at commit `d935724`. The scratch crate is not in the
-repository and CI does not do it: a change of the API can leave this page
-behind.
+`cargo test -p vanadium-rs-host --doc` compiles each block and runs it;
+the program of [In one process](#in-one-process) is run with its
+assertions. The tests of the workspace include it: a change of the API
+that leaves an example behind fails them.
