@@ -712,3 +712,25 @@ fn no_input_panics() {
         }
     }
 }
+
+/// A trap is an error: it says what it is, and each in its own words.
+#[test]
+fn every_trap_has_a_message_of_its_own() {
+    let traps = [
+        Trap::Fetch,
+        Trap::Load,
+        Trap::Store,
+        Trap::IllegalInstruction,
+        Trap::Breakpoint,
+        Trap::Syscall,
+        Trap::Buffer,
+        Trap::Exit,
+    ];
+    let messages: Vec<_> = traps.iter().map(|trap| std::format!("{trap}")).collect();
+    for (index, message) in messages.iter().enumerate() {
+        assert!(!message.is_empty());
+        assert!(!messages[..index].contains(message), "{message}");
+    }
+    let error: &dyn core::error::Error = &Trap::Load;
+    assert!(error.source().is_none());
+}

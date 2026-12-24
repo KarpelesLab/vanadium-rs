@@ -593,3 +593,38 @@ fn the_states_are_far_from_each_other() {
         assert!((a ^ !b).count_ones() >= 8, "nearly complements");
     }
 }
+
+/// Every error says what it is, in its own words.
+#[test]
+fn every_error_has_a_message_of_its_own() {
+    use PagerError::*;
+
+    let errors = [
+        NotStarted,
+        AlreadyStarted,
+        Stopped,
+        Transport,
+        Response,
+        Signature,
+        Manifest,
+        NoSeed,
+        Mac,
+        Counter,
+        Proof,
+        CounterExhausted,
+        ReadOnly,
+        OutOfSection,
+        NotExecutable,
+        PageBoundary,
+        Misaligned,
+        TooLong,
+        Inconsistent,
+    ];
+    let messages: Vec<_> = errors.iter().map(|error| std::format!("{error}")).collect();
+    for (index, message) in messages.iter().enumerate() {
+        assert!(!message.is_empty());
+        assert!(!messages[..index].contains(message), "{message}");
+    }
+    let error: &dyn core::error::Error = &Mac;
+    assert!(error.source().is_none());
+}

@@ -165,6 +165,25 @@ pub enum Trap {
     Exit,
 }
 
+impl core::fmt::Display for Trap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Fetch => "the instruction could not be fetched",
+            Self::Load => "a load was refused",
+            Self::Store => "a store was refused",
+            Self::IllegalInstruction => "not an instruction that this machine executes",
+            Self::Breakpoint => "a breakpoint",
+            Self::Syscall => "a system call was refused",
+            Self::Buffer => "a system call was given a buffer outside guest memory",
+            Self::Exit => "the guest asked to stop",
+        })
+    }
+}
+
+/// A trap is the `Err` of [`Cpu::execute`], of the methods of [`Bus`] and
+/// of the system calls: it can be returned where an error is expected.
+impl core::error::Error for Trap {}
+
 /// What the CPU needs from the machine around it: guest memory and system
 /// calls.
 ///

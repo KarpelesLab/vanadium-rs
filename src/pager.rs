@@ -340,6 +340,34 @@ pub enum PagerError {
     Inconsistent,
 }
 
+impl fmt::Display for PagerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotStarted => "the pager is not started",
+            Self::AlreadyStarted => "the pager is started or stopped: it is to be reset first",
+            Self::Stopped => "the pager stopped on a commit that was not acknowledged",
+            Self::Transport => "the exchange with the host failed",
+            Self::Response => "the reply does not have the form of the reply to the request",
+            Self::Signature => "the signature of the manifest is wrong",
+            Self::Manifest => "the manifest is not one that this VM runs",
+            Self::NoSeed => "the device has no seed to derive the static key from",
+            Self::Mac => "the MAC of a page is wrong",
+            Self::Counter => "a page of the code came with a counter that is not 0",
+            Self::Proof => "the tree refused a proof",
+            Self::CounterExhausted => "the counter of a page is at its last value",
+            Self::ReadOnly => "a write to a page that is not writeable",
+            Self::OutOfSection => "the address is in no section",
+            Self::NotExecutable => "an instruction was asked for outside the code section",
+            Self::PageBoundary => "an access of the CPU that is not within one page",
+            Self::Misaligned => "an instruction was asked for at an odd address",
+            Self::TooLong => "a send of more bytes than one message carries",
+            Self::Inconsistent => "the pager found its own state incoherent",
+        })
+    }
+}
+
+impl core::error::Error for PagerError {}
+
 /// Where the guest starts: what [`Pager::start`] takes from the manifest
 /// for the CPU.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
