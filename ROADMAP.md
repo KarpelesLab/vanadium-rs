@@ -18,7 +18,7 @@ Status: **milestones 0 to 6 are done: the VM runs upstream's applications agains
 | 6 | [Reference platform and host simulator](#6-reference-platform-and-host-simulator) | done |
 | 7 | [Syscalls and guest SDK](#7-syscalls-and-guest-sdk) | in progress |
 | 8 | [Fault-injection evidence](#8-fault-injection-evidence) | in progress |
-| 9 | [Towards 0.1](#9-towards-01) | not started |
+| 9 | [Towards 0.1](#9-towards-01) | in progress |
 
 Milestones 1, 3 and 4 do not depend on each other. 2 needs 1; 5 needs 2,
 3 and 4; 6 needs 5; 7 needs 6. The campaign of milestone 8 can start on
@@ -556,11 +556,20 @@ published, and both are gated.
 - [ ] Fuzzing of everything the host controls: manifest, page responses,
       proofs, receive replies. The host is the adversary of the threat
       model; a response must be accepted or refused, never crash the VM.
-- [ ] RAM budget measured on a bare-metal build and compared with rule 3.
+- [x] RAM budget measured on a bare-metal build and compared with rule 3:
+      `docs/ram-budget.md`, with `tools/ram-budget/measure.sh` to measure
+      it again. The VM with its default caches is 5 064 bytes
+      (`1 800 + 272` a slot), 8 more of static RAM for the handler of
+      `glitchshield`, and about 2.5 to 2.8 KB of stack at the deepest of
+      a run: 7.6 to 7.9 KB together, which leaves a little over 2 KB of
+      the budget to the platform. The stack is computed from the frames
+      of a linked image for thumbv6m; it is not measured on a device.
 - [ ] Public API review for semver, before the first minor version.
-- [ ] Documentation: threat model, integration guide for a new platform,
-      what the port does not protect against.
-- [ ] `SECURITY.md`.
+- [x] Documentation: threat model, integration guide for a new platform,
+      what the port does not protect against: `docs/threat-model.md` and
+      `docs/integration.md`. The examples of the guide are doctests of
+      `host/`.
+- [x] `SECURITY.md`.
 - [ ] One real platform as an example (candidate: Keystone 3, which
       upstream targets).
 

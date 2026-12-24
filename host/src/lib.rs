@@ -81,3 +81,10 @@ pub mod server;
 pub mod test_keys;
 pub mod tree;
 pub mod upstream;
+
+/// The examples of `docs/integration.md`, compiled and run with the
+/// tests of this crate: the guide says what the code does, or the tests
+/// fail.
+#[cfg(doctest)]
+#[doc = include_str!("../../docs/integration.md")]
+mod integration_guide {}

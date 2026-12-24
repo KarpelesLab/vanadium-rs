@@ -44,6 +44,18 @@ There is no API stability before 0.1. The plan, milestone by milestone,
 with what was verified at each, is in
 [ROADMAP.md](https://github.com/KarpelesLab/vanadium-rs/blob/master/ROADMAP.md).
 
+In the repository:
+
+- [the threat model](https://github.com/KarpelesLab/vanadium-rs/blob/master/docs/threat-model.md):
+  what the VM is meant to withstand, what it asks of the platform, and
+  what it does not protect against;
+- [the integration guide](https://github.com/KarpelesLab/vanadium-rs/blob/master/docs/integration.md):
+  how to put the VM in a device;
+- [the RAM budget](https://github.com/KarpelesLab/vanadium-rs/blob/master/docs/ram-budget.md),
+  measured: 5 064 bytes for the VM with its default caches;
+- [the security policy](https://github.com/KarpelesLab/vanadium-rs/blob/master/SECURITY.md):
+  how to report a vulnerability, and the status of the code.
+
 ## Design
 
 The same machine as upstream, with the same guest ABI and the same host

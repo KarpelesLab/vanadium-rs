@@ -39,8 +39,8 @@ released as the next version. Earlier versions get none: use the latest.
 yet.**
 
 - **Not finished.** Of the ten milestones of the
-  [roadmap](ROADMAP.md), 0 to 6 are done, 7 and 8 are in progress and 9
-  is not started. The roadmap says what was verified at each.
+  [roadmap](ROADMAP.md), 0 to 6 are done and 7 to 9 are in progress.
+  The roadmap says what was verified at each.
 - **No independent review, no audit.** The code has had no independent
   human review and no audit. What checks it is its tests, and the
   comparisons with upstream's code that the roadmap describes.
