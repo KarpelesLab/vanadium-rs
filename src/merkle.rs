@@ -558,6 +558,7 @@ impl MerkleTree {
     /// answer, tests the answer or asserts that something is true: both
     /// load the constant `TRUE`, one bit of an instruction away from the
     /// register of the answer (A1).
+    #[inline(always)]
     fn is_root(&self, digest: &Digest) -> GsBool {
         let first = self.root.eq_bytes(digest);
         let second = self.root.eq_bytes(digest);
