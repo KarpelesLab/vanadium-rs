@@ -81,7 +81,10 @@ pub struct ProofNode<'a> {
 }
 
 /// The proof is not well formed: see [`Proof::parse`] and [`Proof::new`].
+///
+/// Only this crate makes one: it can say more one day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InvalidProof;
 
 impl fmt::Display for InvalidProof {

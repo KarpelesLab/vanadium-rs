@@ -212,7 +212,12 @@ pub trait Bus {
 }
 
 /// The state of the processor: a program counter and 32 registers.
+///
+/// It is made by [`new`](Cpu::new), and its fields are then read and
+/// written as they are. It is not built field by field: the processor
+/// can be given more state without a change for the code that uses it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Cpu {
     /// Address of the next instruction.
     pub pc: u32,
