@@ -401,8 +401,8 @@ fn packager_seeds() -> Vec<(&'static str, Vec<u8>)> {
             "data_in_the_code",
             seed([regions(1, 1, 3), 0, 4, 2, 4, 2, 20, 4, 0x43, 7, 2]),
         ),
-        // The heap grows over the code: the pager stops, see
-        // `honest::KNOWN_GROWTH_OVER_ANOTHER_SECTION`.
+        // The heap grows over the code: no device starts it. The input
+        // on which the targets found a pager that did.
         (
             "heap_over_the_code",
             seed([0xbf, 0, 4, 0, 3, 4, 20, 4, 1, 1, 1]),

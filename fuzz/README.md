@@ -130,16 +130,17 @@ the exchange that failed. The rule is in the documentation of
 ## What the targets found
 
 `packager` and `pager_layout` found, in less than a second each, that the
-pager stops with `PagerError::Inconsistent`, on an honest host, when a
-page of another section lies among the pages that the heap or the stack
-creates on its way to the page that is accessed. The device accepts such a
-manifest, and `Inconsistent` is documented as not reached without a fault.
-The two tests of `host/tests/fuzz_regressions.rs` reproduce it without the
-fuzzer, and are ignored until it is decided.
+pager stopped with `PagerError::Inconsistent`, on an honest host, when a
+page of another section lay among the pages that the heap or the stack
+creates on its way to the page that is accessed. The device accepted such
+a manifest, and `Inconsistent` is documented as not reached without a
+fault.
 
-Until then the sessions with an honest host expect that refusal where
-their model predicts it: see `KNOWN_GROWTH_OVER_ANOTHER_SECTION` in
-`src/honest.rs`. Set it to `false` to have the targets report it again.
+It is fixed where the manifest is judged: a start refuses a manifest of
+which two sections share a page, with `PagerError::Manifest`. The two
+tests of `host/tests/fuzz_regressions.rs` keep the manifests that the
+targets found, and check that refusal. The sessions with an honest host
+fail if a page of another section is among those that an access creates.
 
 ## Checking that a target can fail
 

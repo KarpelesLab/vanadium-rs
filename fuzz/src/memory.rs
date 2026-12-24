@@ -152,7 +152,8 @@ impl Layout {
 ///   page addresses;
 /// * the code and the stack are not empty, and the data does not end
 ///   before it starts;
-/// * `bss` is in the data section, its end included.
+/// * `bss` is in the data section, its end included;
+/// * no page is in two sections.
 pub fn runnable(manifest: &Manifest) -> bool {
     let aligned = |addr: u32| addr & OFFSET_MASK == 0;
     let (code, data, stack) = (manifest.code, manifest.data, manifest.stack);
@@ -164,6 +165,20 @@ pub fn runnable(manifest: &Manifest) -> bool {
         && stack.start < stack.end
         && data.start <= data.end
         && (data.start..=data.end).contains(&manifest.bss)
+        && !share_a_page((code.start, code.end), (data.start, data.end))
+        && !share_a_page((code.start, code.end), (stack.start, stack.end))
+        && !share_a_page((data.start, data.end), (stack.start, stack.end))
+}
+
+/// Is a page in both sections, each a start and an end? A page is in a
+/// section when its first byte is: the pages of a section are numbered
+/// from its start, rounded up, to its end, rounded up and excluded.
+pub fn share_a_page(a: (u32, u32), b: (u32, u32)) -> bool {
+    let size = PAGE_SIZE as u64;
+    let pages =
+        |(start, end): (u32, u32)| u64::from(start).div_ceil(size)..u64::from(end).div_ceil(size);
+    let (a, b) = (pages(a), pages(b));
+    a.start.max(b.start) < a.end.min(b.end)
 }
 
 /// The stack pointer that a start gives: 4 bytes below the end of the

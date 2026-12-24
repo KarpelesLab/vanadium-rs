@@ -20,8 +20,8 @@
 //!   sections may wrap around the address space.
 //! * Then, with the [`PageServer`] of the package as an honest host, the
 //!   guest reads what the package provided and what it wrote: the checks
-//!   of [`crate::honest`]. When two sections overlap, the package has two
-//!   pages at one address, and the code is the one that counts.
+//!   of [`crate::honest`]. A package of which two sections share a page
+//!   is built, and no device starts it.
 //!
 //! # The input
 //!

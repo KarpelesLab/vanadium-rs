@@ -20,16 +20,13 @@
 //! than [`MAX_GROWTH`] pages: the fuzzer is not there to wait for a
 //! million commits.
 //!
-//! # A known defect
-//!
-//! When a page of another section lies in the range that an access makes
-//! the pager create, the pager stops with `PagerError::Inconsistent`,
-//! which its documentation says is not reached without a fault. Sections
-//! that overlap that way are accepted at the start: the regression test
-//! `a_section_inside_the_range_that_another_grows_over` of
-//! `host/tests/fuzz_regressions.rs` shows it. Until that is decided, the
-//! session expects this refusal where the model says that it comes, and
-//! nowhere else: see [`KNOWN_GROWTH_OVER_ANOTHER_SECTION`].
+//! The pages on the way are pages of the section that grows: a start
+//! refuses a manifest of which two sections share a page. The targets
+//! found the pager that did not, and that stopped with
+//! `PagerError::Inconsistent` on a page of another section in the way:
+//! `host/tests/fuzz_regressions.rs` keeps the two manifests. The session
+//! still looks at each page that an access creates, and fails if one is
+//! of another section.
 
 use std::collections::HashMap;
 
@@ -62,11 +59,6 @@ pub const MAX_GROWTH: u32 = 24;
 
 /// Most pages of initialized data of a [`PlainHost`].
 pub const MAX_PROVIDED: u32 = 48;
-
-/// Whether the session expects the refusal that the
-/// [module documentation](self) describes. `false` makes it a failure
-/// again: for the day the pager or its documentation changes.
-pub const KNOWN_GROWTH_OVER_ANOTHER_SECTION: bool = true;
 
 /// What `read` must leave in the part of a buffer that it did not fill.
 const UNTOUCHED: u8 = 0xa5;
@@ -323,8 +315,8 @@ enum Growth {
     Clear,
     /// It would create more pages than the session waits for.
     TooFar,
-    /// A page of another section is among those to create: the known
-    /// defect.
+    /// A page of another section is among those to create: never, on a
+    /// manifest that a start accepted.
     Blocked,
 }
 
@@ -339,8 +331,6 @@ pub struct Stats {
     pub too_far: usize,
     /// Pages created.
     pub created: u32,
-    /// Sessions that ended on the known defect.
-    pub blocked: usize,
     /// Exchanges with the host.
     pub exchanges: u64,
 }
@@ -474,14 +464,11 @@ impl<T: Host> Session<T> {
         result: Result<R, PagerError>,
         expected: Result<R, PagerError>,
     ) -> bool {
-        if growth == Growth::Blocked && KNOWN_GROWTH_OVER_ANOTHER_SECTION {
-            assert_eq!(result, Err(PagerError::Inconsistent), "the known defect");
-            let probe = self.pager.read(&mut self.platform, 0, &mut []);
-            assert_eq!(probe, Err(PagerError::Stopped), "the known defect");
-            self.stopped = true;
-            self.stats.blocked += 1;
-            return false;
-        }
+        assert_ne!(
+            growth,
+            Growth::Blocked,
+            "a page of another section among those that an access creates"
+        );
         assert_eq!(result, expected, "the pager and the model");
         if expected.is_err() {
             self.stats.refused += 1;

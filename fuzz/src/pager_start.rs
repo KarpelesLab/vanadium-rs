@@ -55,9 +55,8 @@ use vanadium_rs::wire::{MANIFEST_SIZE, MAX_RESPONSE_SIZE, Manifest, Request, Sec
 use vanadium_rs_host::platform::{SoftwarePlatform, Transport, hmac_sha256, sha256};
 use vanadium_rs_host::test_keys::{TEST_APP_HMAC_SEED, TEST_HSM_KEY};
 
-use crate::honest::KNOWN_GROWTH_OVER_ANOTHER_SECTION;
 use crate::input::{Input, filler};
-use crate::memory::{Layout, Memory, page_of, page_table, provided_page};
+use crate::memory::{Layout, Memory, page_of, page_table, provided_page, share_a_page};
 use crate::tamper::{self, Reply};
 use crate::{flow_after, same_flow};
 
@@ -139,6 +138,9 @@ fn runs(manifest: &[u8]) -> bool {
         && data.0 <= data.1
         && data.0 <= bss
         && bss <= data.1
+        && !share_a_page(code, data)
+        && !share_a_page(code, stack)
+        && !share_a_page(data, stack)
 }
 
 /// A host that answers the manifest request with one reply, and the rest
@@ -276,16 +278,12 @@ struct Guest {
     memory: Memory,
     table: Vec<u32>,
     stopped: bool,
-    /// Whether two sections of the manifest have a page in common: where
-    /// the known defect of the growth can show.
-    overlap: bool,
 }
 
 impl Guest {
     /// The error is one that the host can cause, or the one that the
     /// model gives for what the guest asked.
     fn refused(&self, error: PagerError, model: Option<PagerError>) {
-        let known = self.overlap && KNOWN_GROWTH_OVER_ANOTHER_SECTION;
         let of_host = matches!(
             error,
             PagerError::Transport
@@ -294,9 +292,8 @@ impl Guest {
                 | PagerError::Counter
                 | PagerError::Proof
         );
-        let of_pager = error == PagerError::Inconsistent && known;
         assert!(
-            of_host || of_pager || Some(error) == model,
+            of_host || Some(error) == model,
             "{error:?}, where the model gives {model:?}"
         );
     }
@@ -509,18 +506,12 @@ pub fn run(data: &[u8]) {
     // The guest, on the manifest that was accepted.
     let parsed = Manifest::parse(&manifest).expect("the size of a manifest");
     let layout = Layout::of(&parsed);
-    let apart = |a: Section, b: Section| page_of(a.end.saturating_add(255)) <= b.start;
-    let disjoint = |a: Section, b: Section| apart(a, b) || apart(b, a);
-    let overlap = !(disjoint(layout.code, layout.data)
-        && disjoint(layout.code, layout.stack)
-        && disjoint(layout.data, layout.stack));
     let mut guest = Guest {
         pager,
         platform,
         memory: Memory::patterned(layout, page_of(parsed.bss)),
         table: page_table(&layout, &[parsed.bss]),
         stopped: false,
-        overlap,
     };
     for operation in guest_operations {
         guest.step(operation);

@@ -302,7 +302,8 @@ pub enum PagerError {
     /// The signature of the manifest is wrong.
     Signature,
     /// The manifest is signed and is not one that this VM runs: its
-    /// version, the alignment or the order of its sections, or its `bss`.
+    /// version, the alignment or the order of its sections, its `bss`,
+    /// or a page that is in two sections.
     Manifest,
     /// The device has no seed to derive the static key from.
     NoSeed,

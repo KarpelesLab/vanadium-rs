@@ -169,6 +169,28 @@ fn aligned(value: u32) -> GsBool {
     offset.eq(0)
 }
 
+/// The number of the first page that starts at `addr` or after it: at
+/// most 2^24, for an address in the last page.
+fn page_from(addr: u32) -> u32 {
+    let cut = u32::from(addr & OFFSET_MASK != 0);
+    (addr >> PAGE_SIZE.trailing_zeros()).wrapping_add(cut)
+}
+
+/// Have the two sections no page in common?
+///
+/// The pages of a section are those whose first byte is in it: see the
+/// [module documentation](self). They go from the first page at or after
+/// its start to the page before the first one at or after its end.
+fn apart(a: Section, b: Section) -> GsBool {
+    let (a_first, a_end) = (page_from(a.start), page_from(a.end));
+    let (b_first, b_end) = (page_from(b.start), page_from(b.end));
+    // One is all below the other, or one has no page at all.
+    SecU32::from(a_end).le(b_first)
+        | SecU32::from(b_end).le(a_first)
+        | SecU32::from(a_end).le(a_first)
+        | SecU32::from(b_end).le(b_first)
+}
+
 /// Does `manifest` describe an application that this VM runs?
 ///
 /// # What `TRUE` has established
@@ -178,12 +200,16 @@ fn aligned(value: u32) -> GsBool {
 ///   of the code and of the data are page addresses;
 /// * the code and the stack are not empty, and the data does not end
 ///   before it starts;
-/// * `bss` is in the data section, its end included.
+/// * `bss` is in the data section, its end included;
+/// * no page is in two sections.
 ///
-/// These are upstream's checks, and the version, which upstream does not
-/// look at and its tools always write. Nothing is said about the sections
-/// being apart from each other, as upstream: a page of two sections is of
-/// the first that [`Sections::readable`] tries.
+/// These are upstream's checks, and two more. The version, which
+/// upstream does not look at and its tools always write. And the sections
+/// apart from each other, which upstream does not ask: a page of the
+/// code and of the data would be read-only to the guest that the
+/// manifest says may write it, and the heap and the stack grow page
+/// after page through whatever is on their way. No tool makes such a
+/// manifest for an application that runs.
 ///
 /// The manifest is signed: this is a second line, against a signer that
 /// was wrong and against a fault between the signature and here.
@@ -196,7 +222,10 @@ pub(super) fn coherent(manifest: &Manifest) -> GsBool {
         & data_start.le(manifest.data.end)
         & SecU32::from(manifest.stack.start).lt(manifest.stack.end);
     let bss = data_start.le(manifest.bss) & SecU32::from(manifest.bss).le(manifest.data.end);
-    version & pages & order & bss
+    let apart = apart(manifest.code, manifest.data)
+        & apart(manifest.code, manifest.stack)
+        & apart(manifest.data, manifest.stack);
+    version & pages & order & bss & apart
 }
 
 /// A manifest, and every way it can be wrong: for the tests here and for
@@ -227,10 +256,11 @@ pub(super) mod samples {
     /// A change to a manifest, and what it is.
     pub type Change = (&'static str, fn(&mut Manifest));
 
-    /// Changes to [`manifest`] that upstream accepts: ends that are not
-    /// on a page boundary, an empty data section, `bss` at either end of
-    /// the data.
-    pub const VALID: [Change; 7] = [
+    /// Changes to [`manifest`] that upstream accepts, and this VM too:
+    /// ends that are not on a page boundary, an empty data section, `bss`
+    /// at either end of the data, sections that touch, a section that
+    /// has no page where another has its pages.
+    pub const VALID: [Change; 13] = [
         ("code end not on a page", |m| m.code.end = 0x1_0601),
         ("stack start not on a page", |m| m.stack.start = 0x7fff_0001),
         ("data end not on a page", |m| m.data.end = 0x2_0b01),
@@ -241,10 +271,34 @@ pub(super) mod samples {
             m.data = Section::new(0x2_0000, 0x2_0000);
             m.bss = 0x2_0000;
         }),
+        ("data right after the code", |m| {
+            m.data = Section::new(0x1_0600, 0x1_0b00);
+            m.bss = 0x1_0700;
+        }),
+        ("data after the page that the end of the code cuts", |m| {
+            m.code.end = 0x1_0501;
+            m.data = Section::new(0x1_0600, 0x1_0b00);
+            m.bss = 0x1_0700;
+        }),
+        ("stack right after the data", |m| {
+            m.stack = Section::new(0x2_0b00, 0x2_1000)
+        }),
+        ("stack from inside the last page of the data", |m| {
+            // The page that the start of the stack cuts is not its page.
+            m.stack = Section::new(0x2_0a01, 0x2_1000)
+        }),
+        ("empty data inside the code", |m| {
+            m.data = Section::new(0x1_0200, 0x1_0200);
+            m.bss = 0x1_0200;
+        }),
+        ("stack without a page, inside the data", |m| {
+            m.stack = Section::new(0x2_0401, 0x2_0500)
+        }),
     ];
 
-    /// Changes to [`manifest`] that make it wrong, one field at a time.
-    pub const INVALID: [Change; 14] = [
+    /// Changes to [`manifest`] that make it wrong, one field at a time,
+    /// then one section at a time.
+    pub const INVALID: [Change; 23] = [
         ("version 0", |m| m.manifest_version = 0),
         ("version 2", |m| m.manifest_version = 2),
         ("stack end not on a page", |m| m.stack.end = 0x7fff_ff80),
@@ -264,6 +318,37 @@ pub(super) mod samples {
         ("bss above the data", |m| m.bss = 0x2_0b01),
         ("bss far above the data", |m| m.bss = u32::MAX),
         ("bss at zero", |m| m.bss = 0),
+        ("data over the last page of the code", |m| {
+            m.data.start = 0x1_0500;
+            m.bss = 0x1_0500;
+        }),
+        ("data from the page that the end of the code cuts", |m| {
+            m.code.end = 0x1_0501;
+            m.data.start = 0x1_0500;
+            m.bss = 0x1_0500;
+        }),
+        ("data over all the code", |m| {
+            m.data.start = 0xff00;
+            m.bss = 0xff00;
+        }),
+        ("code inside the data", |m| {
+            m.code = Section::new(0x2_0400, 0x2_0500)
+        }),
+        ("code over the first page of the data", |m| {
+            m.code.end = 0x2_0001
+        }),
+        ("stack over the last page of the data", |m| {
+            m.stack = Section::new(0x2_0a00, 0x2_1000)
+        }),
+        ("stack inside the data", |m| {
+            m.stack = Section::new(0x2_0400, 0x2_0500)
+        }),
+        ("stack over the code", |m| {
+            m.stack = Section::new(0xff01, 0x1_0100)
+        }),
+        ("data over the first page of the stack", |m| {
+            m.data.end = 0x7fff_0001
+        }),
     ];
 }
 
@@ -346,7 +431,8 @@ mod tests {
     }
 
     /// A page of two sections is of the first one tried: code, data,
-    /// stack.
+    /// stack. No start accepts such sections: this is what the mapper
+    /// answers if a fault brings them.
     #[test]
     fn overlapping_sections_are_tried_in_upstreams_order() {
         let mut manifest = manifest();
@@ -388,5 +474,52 @@ mod tests {
             change(&mut manifest);
             assert_eq!(coherent(&manifest), GsBool::FALSE, "{what}");
         }
+    }
+
+    /// The decision on two sections against the pages of each, one by
+    /// one: at the ends of the address space too, where nothing wraps.
+    #[test]
+    fn sections_are_apart_when_no_page_is_in_both() {
+        let bounds = [
+            0,
+            1,
+            0xff,
+            0x100,
+            0x101,
+            0x1ff,
+            0x200,
+            0x300,
+            0x3ff,
+            0x400,
+            0xffff_fd00,
+            0xffff_fe01,
+            0xffff_ff00,
+            0xffff_ff01,
+            u32::MAX,
+        ];
+        // The pages whose first byte is in the section, among those that
+        // the bounds above can reach.
+        let pages = |section: Section| {
+            let low = (0..0x600).step_by(PAGE_SIZE);
+            let high = (0xffff_fc00..=0xffff_ff00).step_by(PAGE_SIZE);
+            low.chain(high)
+                .filter(move |page| section.start <= *page && *page < section.end)
+        };
+        let mut shared = 0;
+        for a_start in bounds {
+            for a_end in bounds {
+                for b_start in bounds {
+                    for b_end in bounds {
+                        let a = Section::new(a_start, a_end);
+                        let b = Section::new(b_start, b_end);
+                        let common = pages(a).any(|page| pages(b).any(|other| other == page));
+                        shared += usize::from(common);
+                        assert_eq!(apart(a, b), GsBool::from_bool(!common), "{a:?} {b:?}");
+                    }
+                }
+            }
+        }
+        // Both answers were checked.
+        assert!(shared > 1000 && shared < bounds.len().pow(4) - 1000);
     }
 }

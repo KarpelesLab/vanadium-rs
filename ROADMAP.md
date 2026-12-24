@@ -650,6 +650,12 @@ published, and both are gated.
    with the same requests on the wire for a guest and a host that are
    upstream's:
    - the manifest must say version 1; upstream does not read the field;
+   - a manifest of which two sections share a page is refused. Upstream
+     starts it, and a page of two sections is of the first one that is
+     tried: code, data, stack. The fuzz targets found what follows from
+     accepting it: the heap and the stack are created page after page
+     through whatever is on their way. No tool makes such a manifest
+     for an application that runs;
    - the reply to a receive is kept in a buffer of its own until its
      bytes are in guest memory; upstream keeps it in the transport
      buffer, which the requests and commits of the destination pages
