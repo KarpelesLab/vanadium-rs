@@ -687,20 +687,26 @@ fn attack_policy(scenario: &Scenario, input: &scenario::Input, layout: Option<La
     }
 }
 
+/// What the fault-free runs of a victim give the campaign.
+struct FaultFree {
+    /// The trace of each of the attacker's inputs.
+    traces: Vec<Vec<cpu::Site>>,
+    /// Where the victim keeps its state.
+    layout: Option<Layout>,
+    /// The number of steps of the longest run, on any input.
+    longest: usize,
+}
+
 /// Fault-free behaviour of a victim on every input of its scenario: the
 /// honest ones (the protected action is reachable) and the attacker's
-/// (it is refused, nothing is "detected"). Returns the trace of each of
-/// the attacker's inputs, and where the victim keeps its state.
-fn sanity(
-    name: &str,
-    role: Role,
-    image: &Image,
-    scenario: &Scenario,
-) -> Result<(Vec<Vec<cpu::Site>>, Option<Layout>), String> {
+/// (it is refused, nothing is "detected").
+fn sanity(name: &str, role: Role, image: &Image, scenario: &Scenario) -> Result<FaultFree, String> {
     let layout = find_layout(name, role, image, scenario)?;
+    let mut longest = 0;
     for input in scenario.legit {
         let policy = Policy::default();
-        check_reference(name, image, scenario, input, policy, layout.as_ref())?;
+        let trace = check_reference(name, image, scenario, input, policy, layout.as_ref())?;
+        longest = longest.max(trace.len());
     }
     let traces: Result<Vec<_>, String> = scenario
         .cases
@@ -710,7 +716,13 @@ fn sanity(
             check_reference(name, image, scenario, &case.input, policy, layout.as_ref())
         })
         .collect();
-    Ok((traces?, layout))
+    let traces = traces?;
+    let longest = traces.iter().map(Vec::len).fold(longest, usize::max);
+    Ok(FaultFree {
+        traces,
+        layout,
+        longest,
+    })
 }
 
 fn percent(part: u64, total: u64) -> f64 {
@@ -1050,10 +1062,16 @@ fn run_scenario(
     let mut traces = Vec::new();
     let mut layouts = Vec::new();
     let mut windows = Vec::new();
+    let mut limits = Vec::new();
     let mut costs = Vec::new();
     for victim in scenario.victims {
         let image = &get(victim.name)?.image;
-        let (all, layout) = sanity(victim.name, victim.role, image, scenario)?;
+        let FaultFree {
+            traces: all,
+            layout,
+            longest,
+        } = sanity(victim.name, victim.role, image, scenario)?;
+        limits.push(campaign::step_limit(longest));
         costs.push(cost::measure(victim.name, victim.role, index, image)?);
         // The steps that are faulted.
         let mut victim_windows = Vec::new();
@@ -1107,6 +1125,7 @@ fn run_scenario(
                 &boot,
                 &traces[v][index],
                 &windows[v][index],
+                limits[v],
             ));
         }
         let mut sites: Vec<cpu::Site> = inversions.successes.clone();
@@ -1177,6 +1196,7 @@ fn run_scenario(
                     &image.boot(input, attack_policy(scenario, &input, layouts[v])),
                     &traces[v][index],
                     &windows[v][index],
+                    limits[v],
                     model,
                     budget,
                     options.seed,

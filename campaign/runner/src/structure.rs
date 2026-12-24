@@ -256,8 +256,8 @@ pub fn invert_branches(
     boot: &Machine,
     trace: &[Site],
     window: &Window,
+    step_limit: u64,
 ) -> Inversions {
-    let step_limit = 2 * trace.len() as u64 + 5_000;
     let mut inversions = Inversions::default();
     let mut machine = boot.clone();
     for (step, site) in trace.iter().enumerate() {
@@ -529,7 +529,8 @@ mod tests {
             assert!(machine.locked_reported);
             assert_eq!(trace.len(), 3);
             let window = Window::all(trace.len());
-            let inversions = invert_branches(&image, &boot, &trace, &window);
+            let limit = crate::campaign::step_limit(trace.len());
+            let inversions = invert_branches(&image, &boot, &trace, &window, limit);
             assert_eq!(inversions.trials, 1);
             // inverted, it falls into the store of the action word, or into
             // the second check
@@ -537,7 +538,10 @@ mod tests {
             assert_eq!(inversions.no_effect, 1 - expected as u64);
             // outside the window nothing is inverted
             let none = Window::new(&vec![false; trace.len()]);
-            assert_eq!(invert_branches(&image, &boot, &trace, &none).trials, 0);
+            assert_eq!(
+                invert_branches(&image, &boot, &trace, &none, limit).trials,
+                0
+            );
         }
     }
 }

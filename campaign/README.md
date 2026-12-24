@@ -209,7 +209,7 @@ Each trial ends as:
 | detected | the glitch handler ran |
 | no effect | normal end of the run, the request was refused, the state is the expected one or is not a valid encoding |
 | crash | the core trapped (illegal instruction, bus error, `ebreak`) |
-| timeout | no end within twice the normal run length (a hang) |
+| timeout | no end within twice the length of the longest fault-free run of the image, on an accepted request (a hang) |
 
 Two choices in "trusted state changed":
 

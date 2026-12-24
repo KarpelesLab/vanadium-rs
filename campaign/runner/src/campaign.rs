@@ -445,23 +445,37 @@ pub fn reference(
     }
 }
 
+/// The number of steps after which a faulted run is a hang, for an image
+/// whose longest fault-free run, on any input of its scenario, has
+/// `longest` steps.
+///
+/// The longest, not the run that is faulted: the run of a request that
+/// the image refuses is the short one, and a fault that makes the image
+/// accept it has the work of an accepted request to do before the goal
+/// is reached. An insert that is accepted hashes more than twice what a
+/// refused one does.
+pub fn step_limit(longest: usize) -> u64 {
+    2 * longest as u64 + 5_000
+}
+
 /// Run one model against one firmware, from the reset state `boot`
 /// (which carries the input and the policy). `budget` caps the number of
 /// trials: models larger than that are sampled at random.
-/// The faults are injected at the steps of `window` only.
+/// The faults are injected at the steps of `window` only; a run that has
+/// not ended after `step_limit` steps is a timeout.
 #[allow(clippy::too_many_arguments)]
 pub fn campaign(
     image: &Image,
     boot: &Machine,
     trace: &[Site],
     window: &Window,
+    step_limit: u64,
     model: Model,
     budget: u64,
     seed: u64,
     threads: usize,
 ) -> Tally {
     let n = trace.len();
-    let step_limit = 2 * n as u64 + 5_000;
 
     // Sampled campaigns: draw the trials up front, bucketed by the step
     // of their first fault.
