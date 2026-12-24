@@ -222,15 +222,19 @@ impl Cpu {
 
     /// Value of a register.
     fn x(&self, r: Reg) -> u32 {
-        // In range: `index` is masked to 5 bits.
-        self.regs[r.index()]
+        // In range: `index` is masked to 5 bits. Read with `get`, so that
+        // there is no bounds check, and no panic behind it, for the
+        // compiler to remove.
+        self.regs.get(r.index()).copied().unwrap_or(0)
     }
 
     /// Writes a register. A write to `x0` is undone when the instruction
     /// ends.
     fn set_x(&mut self, r: Reg, value: u32) {
-        // In range: `index` is masked to 5 bits.
-        self.regs[r.index()] = value;
+        // In range: `index` is masked to 5 bits. See `x`.
+        if let Some(reg) = self.regs.get_mut(r.index()) {
+            *reg = value;
+        }
     }
 
     /// `r = f(r, operand)`.
@@ -511,17 +515,18 @@ fn and(a: u32, b: u32) -> u32 {
     a & b
 }
 
-/// Shifts take their amount from the low 5 bits of `b`.
+/// Shifts take their amount from the low 5 bits of `b`: what a wrapping
+/// shift of 32 bits does, with no check of the amount.
 fn sll(a: u32, b: u32) -> u32 {
-    a << (b & 31)
+    a.wrapping_shl(b)
 }
 
 fn srl(a: u32, b: u32) -> u32 {
-    a >> (b & 31)
+    a.wrapping_shr(b)
 }
 
 fn sra(a: u32, b: u32) -> u32 {
-    (a.cast_signed() >> (b & 31)).cast_unsigned()
+    a.cast_signed().wrapping_shr(b).cast_unsigned()
 }
 
 fn slt(a: u32, b: u32) -> u32 {
