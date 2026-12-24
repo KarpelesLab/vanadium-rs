@@ -512,7 +512,9 @@ pub enum PagerState {
 /// the stores are not volatile, a pager that was moved leaves a copy of
 /// its keys where it was, and a `static` is never dropped. A pager is best
 /// created where it stays, which [`new`](Self::new) being `const` allows,
-/// and reset when its run is over.
+/// and reset when its run is over. The value that `new` makes is not all
+/// zeros: a `static` pager is in `.data`, in RAM and in flash, as a
+/// `static` VM is ([the memory of a VM](crate::vm#memory)).
 pub struct Pager<const CODE: usize = 4, const STACK: usize = 4, const DATA: usize = 4> {
     /// [`IDLE`], [`RUNNING`] or [`STOPPED`].
     state: SecU32,
