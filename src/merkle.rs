@@ -210,7 +210,7 @@
 //! ```
 
 use glitchshield::consts::{ENUM_0, ENUM_1, ENUM_2, ENUM_31};
-use glitchshield::{FlowSig, GsBool, SecBytes, SecU32, SecUsize, gs_if};
+use glitchshield::{FlowSig, GsBool, Reason, SecBytes, SecU32, SecUsize, glitch_trigger, gs_if};
 
 use crate::platform::{Platform, SHA256_SIZE};
 use crate::proof::{Entry, Proof, Side};
@@ -525,8 +525,11 @@ impl MerkleTree {
                 //    gets the new leaf as its right sibling, and the rest
                 //    of the proof leads from there to the root.
                 let Some((climb, rest)) = proof.split_at(level) else {
-                    // Not reached: `level` is at most the length.
-                    return GsBool::FALSE;
+                    // `level` is at most the length, as decided above:
+                    // only a fault comes here. A way out of this block
+                    // with an answer would be one more place to reach
+                    // with `TRUE` in the register of the answer (S3).
+                    glitch_trigger(Reason::Branch)
                 };
                 let leaf = hash_entry(platform, last);
                 let subtree = proof_hash(platform, leaf, climb);
