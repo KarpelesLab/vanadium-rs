@@ -216,6 +216,26 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         .op(NOTICE, 0, 0, (1, 4, 0, 0))
         .op(LOAD_WORD, a, 0, HONEST);
 
+    // Operations that fail halfway, each followed by a read of what they
+    // must have left: a buffer write whose second page is refused, a
+    // receive of more than was asked, a send whose second page is cut.
+    // Then a page with its proof of one node taken away, and a new page
+    // whose first commit is not acknowledged.
+    let mut halfway = Hosted::new(0, 0);
+    halfway
+        .op(WRITE, a + 0x80, 600, (3, 2, 5, 0))
+        .op(READ, a, 768, HONEST)
+        .op(RECEIVE, a + 0xf0, 300, (1, 4, 20, 9))
+        .op(READ, a, 768, HONEST)
+        .op(SEND, a + 0x80, 400, (4, 3, 100, 0))
+        .op(SEND, a, 100, HONEST)
+        .op(LOAD_WORD, a + 0x200, 0, (2, 12, 0, 0))
+        .op(LOAD_WORD, a + 0x200, 0, HONEST)
+        .op(STORE_WORD, heap, 7, (2, 2, 41, 0))
+        .op(LOAD_WORD, a, 0, HONEST)
+        .op(RESTART, 0, 0, HONEST)
+        .op(READ, a, 768, HONEST);
+
     // The three sections next to each other, from address 0.
     let mut adjacent = Hosted::new(1, 1);
     adjacent
@@ -252,6 +272,7 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("launches", launches.bytes),
         ("forged", forged.bytes),
         ("stops", stops.bytes),
+        ("halfway", halfway.bytes),
         ("adjacent", adjacent.bytes),
         ("empty_tree", empty.bytes),
     ]
@@ -403,6 +424,12 @@ fn packager_seeds() -> Vec<(&'static str, Vec<u8>)> {
             "heap_size",
             seed([regions(1, 2, 3), 0, 4, 0, 3, 0xe4, 20, 4, 1, 7, 2]),
         ),
+        // Two at once, a stack of no page that does not end at a page:
+        // the refusal is the first of the documented order.
+        (
+            "stack_end",
+            seed([regions(1, 2, 3), 0, 4, 0, 3, 4, 0xf4, 0, 1, 7, 2]),
+        ),
         // The code wraps around the address space: built, and refused by
         // the device.
         (
@@ -448,6 +475,9 @@ fn pager_start_seeds() -> Vec<(&'static str, Vec<u8>)> {
     version[0] = 3;
     let mut stack_end = zeros;
     stack_end[104] = 0x10;
+    // Above the end of the data.
+    let mut bss = zeros;
+    bss[91] = 0x40;
     let script = [0, 0, 3, 7, 0, 5, 0, 0, 1, 0, 0, 4, 200, 0, 2, 0, 6, 7, 0, 0];
     vec![
         // The difference from the valid manifest is nothing.
@@ -466,6 +496,7 @@ fn pager_start_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("long", start(LENGTH, 250, 0, &zeros, &[])),
         ("version", start(0, 0, 0, &version, &[])),
         ("stack_end", start(0, 0, 0, &stack_end, &[])),
+        ("bss", start(0, 0, 0, &bss, &[])),
     ]
 }
 
@@ -566,6 +597,9 @@ fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let mut request = SendRequest::new(&mut send, 14).expect("a short send");
     request.push(b"hello, device!").expect("the size announced");
     let send = request.finish().expect("a complete send").to_vec();
+    // The size that it announces, after the command, is one more.
+    let mut send_of_another_size = send.clone();
+    send_of_another_size[2] += 1;
 
     // A page, alone and with proofs of several lengths.
     let page = &package.pages()[5];
@@ -600,6 +634,7 @@ fn wire_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("request_page", page_request(0x0002_0100).to_vec()),
         ("request_commit", commit.to_vec()),
         ("request_send", send),
+        ("request_send_of_another_size", send_of_another_size),
         ("request_receive", recv_request(1349).to_vec()),
         ("request_exit", exit_request(7).to_vec()),
         ("request_fatal", fatal_request().to_vec()),
