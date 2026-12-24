@@ -93,3 +93,10 @@ path = "fuzz_targets/vm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vm_host"
+path = "fuzz_targets/vm_host.rs"
+test = false
+doc = false
+bench = false

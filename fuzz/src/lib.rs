@@ -36,13 +36,14 @@ pub mod pager_host;
 pub mod pager_layout;
 pub mod pager_start;
 pub mod vm;
+pub mod vm_host;
 pub mod wire;
 
 /// A target of the library: its name and its `run`.
 pub type Target = (&'static str, fn(&[u8]));
 
 /// The targets of the library.
-pub const TARGETS: [Target; 8] = [
+pub const TARGETS: [Target; 9] = [
     ("merkle", merkle::run),
     ("packager", packager::run),
     ("page_server", page_server::run),
@@ -50,6 +51,7 @@ pub const TARGETS: [Target; 8] = [
     ("pager_layout", pager_layout::run),
     ("pager_start", pager_start::run),
     ("vm", vm::run),
+    ("vm_host", vm_host::run),
     ("wire", wire::run),
 ];
 

@@ -27,7 +27,7 @@ use vanadium_rs_fuzz::honest::{self, PlainHost};
 use vanadium_rs_fuzz::memory::{Layout, page_of, page_table};
 use vanadium_rs_fuzz::{
     TARGETS, abort_on_glitch, merkle, model, packager, page_server, pager_host, pager_layout,
-    pager_start, vm,
+    pager_start, vm, vm_host,
 };
 use vanadium_rs_host::package::Package;
 use vanadium_rs_host::tree::Tree;
@@ -314,7 +314,7 @@ fn pager_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The first byte of a guest of `vm`: one slot in each
+/// The first byte of a guest of `vm` and `vm_host`: one slot in each
 /// cache, or three, two and two.
 const SMALL: u8 = 0;
 const LARGE: u8 = 1;
@@ -325,6 +325,8 @@ const TOUCHING: u8 = 1 << 1;
 const EMPTY: u8 = 2 << 1;
 /// The entry point is two bytes after the start of the code.
 const SHIFTED: u8 = 1 << 3;
+/// For `vm_host`: the platform reports the length that the host claims.
+const ANY_LENGTH: u8 = 1 << 7;
 
 /// The sections of the application whose sections are apart.
 const CODE: u32 = 0x0001_0000;
@@ -688,7 +690,7 @@ fn grind(program: &mut Program) {
         .jump(0, false, reg::S0, -8);
 }
 
-/// The guests of `vm`, each with its first byte, how
+/// The guests of `vm` and of `vm_host`, each with its first byte, how
 /// the host answers its receives, and its name.
 #[allow(clippy::type_complexity)]
 fn guests() -> Vec<(&'static str, u8, u8, Box<dyn Fn(&mut Program)>)> {
@@ -744,6 +746,330 @@ fn vm_seeds() -> Vec<(&'static str, Vec<u8>)> {
         seeds.push((name, program.input(&[shape, 0x5e, feed, slices])));
     }
     seeds
+}
+
+/// A lie of `vm_host`: the class of the exchange, its rank, the action
+/// and its two parameters.
+type Lie = (u8, u8, u8, u16, u8);
+
+/// No lie.
+const NONE: Lie = (0, 0, 0, 0, 0);
+
+fn vm_host_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    use vanadium_rs::cpu::Trap::{Fetch, Load, Store, Syscall};
+    use vanadium_rs::pager::PagerError::{Counter, Mac, Proof, Response, Transport};
+    use vm_host::End;
+
+    let guests = guests();
+    let seed = |guest: &str, more: u8, lies: [Lie; vm_host::LIES]| {
+        let (_, shape, feed, build) = guests
+            .iter()
+            .find(|(name, ..)| *name == guest)
+            .expect("a guest of the list");
+        let shape = shape | more;
+        let mut program = Program::new(Shape(shape));
+        build(&mut program);
+        let mut header = vec![shape, 0x5e, *feed, 0];
+        for (class, index, action, a, b) in lies {
+            let [a0, a1] = a.to_le_bytes();
+            header.extend([class, index, action, a0, a1, b]);
+        }
+        program.input(&header)
+    };
+    // The session of `guest` with a host that tells one lie, to the
+    // first exchange of its class that makes the session end as `wanted`
+    // says. The rank is found here, not written: it follows what the
+    // device asks for, and when.
+    let found = |guest: &str,
+                 more: u8,
+                 lie: (u8, u8, u16, u8),
+                 wanted: &dyn Fn(&vm_host::Stats) -> bool| {
+        let (class, action, a, b) = lie;
+        let at = |index| {
+            let bytes = seed(guest, more, [(class, index, action, a, b), NONE, NONE]);
+            let stats = vm_host::run_with_stats(&bytes).expect("a whole header");
+            wanted(&stats).then_some(bytes)
+        };
+        let bytes = (0..96).find_map(at);
+        bytes.unwrap_or_else(|| panic!("no lie {lie:?} ends {guest} as wanted"))
+    };
+    let stopped = |guest: &str, more: u8, lie: (u8, u8, u16, u8), end: End| {
+        found(guest, more, lie, &|stats| stats.end == end)
+    };
+    // The classes of the exchanges.
+    let (any, manifest, code, page, commit, send, receive, exit) = (0, 1, 2, 3, 4, 5, 6, 7);
+    vec![
+        ("honest", seed("evictions", 0, [NONE; 3])),
+        // Three starts that are refused, then the run.
+        (
+            "manifest",
+            seed(
+                "hello",
+                0,
+                [
+                    (manifest, 0, 2, 700, 0),
+                    (manifest, 1, 3, 100, 0),
+                    (any, 2, 1, 0, 0),
+                ],
+            ),
+        ),
+        // A page of the code with a bit flipped, under a fetch and under
+        // a load.
+        (
+            "code_mac",
+            stopped("hello", 0, (code, 2, 5, 0), End::Stopped(Fetch, Mac)),
+        ),
+        (
+            "code_load",
+            stopped("straddle", 0, (code, 2, 5, 0), End::Stopped(Load, Mac)),
+        ),
+        // A page of the code at a counter that the host cannot
+        // authenticate, forged with the key of the launch, and one that
+        // is cut short.
+        (
+            "code_counter",
+            stopped(
+                "straddle",
+                0,
+                (code, 11, 0, 0),
+                End::Stopped(Fetch, Counter),
+            ),
+        ),
+        (
+            "code_cut",
+            stopped(
+                "straddle",
+                0,
+                (code, 3, 291, 0),
+                End::Stopped(Fetch, Response),
+            ),
+        ),
+        // An older version of a page of the data, with the proof it had.
+        (
+            "old_page",
+            stopped("evictions", 0, (page, 6, 0, 0), End::Stopped(Load, Proof)),
+        ),
+        // The page of another address.
+        (
+            "other_page",
+            stopped("evictions", 0, (page, 7, 0, 3), End::Stopped(Load, Mac)),
+        ),
+        // A page without a node of its proof, in the buffer of a send.
+        (
+            "page_proof",
+            stopped(
+                "evictions",
+                0,
+                (page, 12, 0, 0),
+                End::Stopped(Syscall, Proof),
+            ),
+        ),
+        // Commits that are not acknowledged: under a store, a load, and
+        // a system call.
+        (
+            "commit_store",
+            stopped(
+                "evictions",
+                0,
+                (commit, 2, 9, 0),
+                End::Stopped(Store, Proof),
+            ),
+        ),
+        (
+            "commit_load",
+            stopped(
+                "evictions",
+                0,
+                (commit, 12, 0, 0),
+                End::Stopped(Load, Proof),
+            ),
+        ),
+        (
+            "commit_call",
+            stopped(
+                "evictions",
+                0,
+                (commit, 1, 0, 0),
+                End::Stopped(Syscall, Transport),
+            ),
+        ),
+        // The first commit of a page that the tree does not have.
+        (
+            "commit_new",
+            stopped(
+                "empty_tree",
+                0,
+                (commit, 4, 32, 7),
+                End::Stopped(Store, Response),
+            ),
+        ),
+        // A reply to a send that is not empty.
+        (
+            "send_reply",
+            stopped(
+                "evictions",
+                0,
+                (send, 4, 0, 0),
+                End::Stopped(Syscall, Response),
+            ),
+        ),
+        // A page of the buffer of a hash and of a reverse, and a commit
+        // under them.
+        (
+            "hash_page",
+            stopped("keccak", 0, (page, 10, 256, 9), End::Stopped(Syscall, Mac)),
+        ),
+        (
+            "hash_commit",
+            stopped(
+                "keccak",
+                0,
+                (commit, 13, 1, 1),
+                End::Stopped(Syscall, Proof),
+            ),
+        ),
+        (
+            "reverse_page",
+            stopped(
+                "reverses",
+                0,
+                (page, 12, 0, 0),
+                End::Stopped(Syscall, Proof),
+            ),
+        ),
+        // A receive that fails, one that gives more than was asked for,
+        // and one whose destination is refused.
+        (
+            "receive_fails",
+            stopped(
+                "receives",
+                0,
+                (receive, 1, 0, 0),
+                End::Stopped(Syscall, Transport),
+            ),
+        ),
+        (
+            "receive_more",
+            stopped(
+                "receives",
+                0,
+                (receive, 4, 65, 3),
+                End::Stopped(Syscall, Response),
+            ),
+        ),
+        (
+            "receive_page",
+            stopped(
+                "receives",
+                0,
+                (page, 2, 2100, 0),
+                End::Stopped(Syscall, Mac),
+            ),
+        ),
+        // The reply to the exit request is not read.
+        (
+            "exit_reply",
+            seed("hello", 0, [(exit, 0, 4, 9, 9), NONE, NONE]),
+        ),
+        (
+            "exit_fails",
+            seed("evictions", 0, [(exit, 0, 1, 0, 0), NONE, NONE]),
+        ),
+        // An edit that the pager must accept: the side of a node of a
+        // proof, spelled otherwise.
+        (
+            "accepted",
+            found("evictions", 0, (page, 14, 0, b'x'), &|stats| {
+                stats.accepted == 1 && matches!(stats.end, End::Honest(_))
+            }),
+        ),
+        (
+            "accepted_commit",
+            found("evictions", 0, (commit, 14, 1, b'r'), &|stats| {
+                stats.accepted == 1 && matches!(stats.end, End::Honest(_))
+            }),
+        ),
+        // A length that the buffer of the device does not hold, which
+        // the platform reports as it is: the manifest, a page, the two
+        // kinds of commits, a send, a receive and the exit request. The
+        // lengths are the reply's own and the three larger ones.
+        (
+            "long_manifest",
+            seed(
+                "hello",
+                ANY_LENGTH,
+                [(manifest, 0, 15, 0, 1), (manifest, 1, 15, 9, 2), NONE],
+            ),
+        ),
+        (
+            "long_code",
+            stopped(
+                "hello",
+                ANY_LENGTH,
+                (code, 15, 0, 3),
+                End::Stopped(Fetch, Response),
+            ),
+        ),
+        (
+            "long_page",
+            stopped(
+                "evictions",
+                ANY_LENGTH,
+                (page, 15, 1, 0),
+                End::Stopped(Load, Response),
+            ),
+        ),
+        (
+            "long_commit",
+            stopped(
+                "evictions",
+                ANY_LENGTH,
+                (commit, 15, 0, 2),
+                End::Stopped(Load, Response),
+            ),
+        ),
+        (
+            "long_first_commit",
+            stopped(
+                "empty_tree",
+                ANY_LENGTH,
+                (commit, 15, 0, 1),
+                End::Stopped(Store, Response),
+            ),
+        ),
+        (
+            "long_send",
+            stopped(
+                "sends",
+                ANY_LENGTH,
+                (send, 15, 0, 3),
+                End::Stopped(Syscall, Response),
+            ),
+        ),
+        (
+            "long_receive",
+            stopped(
+                "receives",
+                ANY_LENGTH,
+                (receive, 15, 0, 1),
+                End::Stopped(Syscall, Response),
+            ),
+        ),
+        (
+            "long_exit",
+            seed("hello", ANY_LENGTH, [(exit, 0, 15, 0, 2), NONE, NONE]),
+        ),
+        // The same without that platform: a transport error.
+        (
+            "long_page_refused",
+            stopped(
+                "evictions",
+                0,
+                (page, 15, 1, 0),
+                End::Stopped(Load, Transport),
+            ),
+        ),
+    ]
 }
 
 /// The operations of an honest session, on the pages of `table`.
@@ -1222,6 +1548,7 @@ fn main() -> std::io::Result<()> {
         ("wire", wire_seeds()),
         ("page_server", page_server_seeds()),
         ("vm", vm_seeds()),
+        ("vm_host", vm_host_seeds()),
     ];
     for (target, seeds) in seeds {
         let (_, run) = TARGETS
@@ -1245,6 +1572,9 @@ fn main() -> std::io::Result<()> {
             }
             if target == "vm" {
                 println!("  {:?}", vm::run_with_stats(&bytes));
+            }
+            if target == "vm_host" {
+                println!("  {:?}", vm_host::run_with_stats(&bytes));
             }
             std::fs::write(directory.join(name), bytes)?;
         }
