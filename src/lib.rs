@@ -4,6 +4,13 @@
 
 #![doc = include_str!("../README.md")]
 #![no_std]
+// Every public type can be printed. Those that hold keys or guest memory
+// have a `Debug` of their own, which shows neither.
+#![warn(missing_debug_implementations)]
+// The public API is what the modules export, and nothing else: an item
+// that is `pub` and that no path leads to from outside is reported. Not
+// in the tests of the crate, whose helpers are `pub` in private modules.
+#![cfg_attr(not(test), warn(unreachable_pub))]
 
 #[cfg(test)]
 extern crate std;
