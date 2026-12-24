@@ -10,7 +10,7 @@
 verify_sealed 1 = 0
 verify_sealed 2 = 0
 verify_sealed 3 = 0
-verify_sealed s = 0
+verify_sealed s = 2
 verify_sealed z = 0
 verify_sealed 3+lto = 0
 verify_sealed s+lto = 0
@@ -18,12 +18,12 @@ verify_sealed s+lto = 0
 insert_sealed 1 = 0
 insert_sealed 2 = 0
 insert_sealed 3 = 0
-insert_sealed s = 0
+insert_sealed s = 2
 insert_sealed z = 0
 insert_sealed 3+lto = 0
 insert_sealed s+lto = 0
 
-update_sealed 1 = 2
+update_sealed 1 = 0
 update_sealed 2 = 0
 update_sealed 3 = 0
 update_sealed s = 0

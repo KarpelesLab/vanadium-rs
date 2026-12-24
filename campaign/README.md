@@ -78,7 +78,7 @@ cargo run --release --manifest-path campaign/runner/Cargo.toml -- \
 # strict: exit status 1 as long as ANY single fault succeeds on a gated image
 cargo run --release --manifest-path campaign/runner/Cargo.toml -- --quick --arch all
 
-# full: 7 build configurations, larger samples (about 21 minutes on 8
+# full: 7 build configurations, larger samples (15 to 21 minutes on 8
 # threads), recording the numbers
 cargo run --release --manifest-path campaign/runner/Cargo.toml -- --arch all \
     --write-baseline campaign/baseline.txt \
@@ -188,6 +188,12 @@ of its own.
 
 "Another state than before" is also scored for `verify_proof`, which
 never writes the state.
+
+A request to verify a page or to insert one carries one entry. The
+second entry of the input registers, which only an update reads, is zero
+for them. Filled with the next version of the first, it put the entry
+that the tree holds into the request of a replay, and in a register of
+the image ([kind A7](#what-the-successful-single-faults-are)).
 
 The honest commits are attacked because a commit that is accepted
 without being made is a replay: the device goes on with the new version
@@ -391,39 +397,76 @@ lands in the crate changes how the crate is cut and what is merged, and
 with that which functions are inlined, how large they are, in which
 order they are in the image and which registers they use.
 
-Measured once, a few changes before the last state of the tree, with one
-module added to the crate that no image calls (a struct of two `SecU32`
-and one `SecBytes`, and one function that compares and writes them):
+Measured three times.
 
-* `.text` of the sealed images changes in 8 of the 14 configurations:
+**One module added**, a few changes before the last state of the tree:
+a module that no image calls (a struct of two `SecU32` and one
+`SecBytes`, and one function that compares and writes them).
+
+* `.text` of the sealed images changed in 8 of the 14 configurations:
   opt-levels 1, s, z and s+lto on both instruction sets. At opt-levels
-  2, 3 and 3+lto the images are the same byte for byte. At opt-level s
-  on RV32, `SecBytes::eq_bytes` goes from 266 to 294 bytes and the
+  2, 3 and 3+lto the images were the same byte for byte. At opt-level s
+  on RV32, `SecBytes::eq_bytes` went from 266 to 294 bytes and the
   function of the image that calls the tree from 558 to 578; at
-  opt-level 1, `MerkleTree::new` goes from 442 to 174 bytes.
+  opt-level 1, `MerkleTree::new` went from 442 to 174 bytes.
 * The single faults of the sealed images, summed over the
-  configurations, go from 3 to 1 on RV32 and from 17 to
-  16 on Thumb; those of the `_protected` images from 268 to 6
-  and from 28 to 22. None of the differences is a new kind.
+  configurations, went from 3 to 1 on RV32 and from 17 to 16 on Thumb;
+  those of the `_protected` images from 268 to 6 and from 28 to 22.
 * On the tree without its check of the state at the end of a commit,
   the same module took the sealed images of RV32 from 2 bit flips to 3
   single skips and 26 bit flips, of a kind that the first layout did not
   show at all (a pointer to the tree that a callee does not restore,
   [kind S3](#what-the-successful-single-faults-are)). The check was
   added on that evidence.
+
+**The crate changed around the tree**: a review of its public API, in
+`src/proof.rs` (an attribute on the error of a proof) and in modules
+that the tree does not use. The lines of opt-levels 2 and 3 moved with
+the others. The single faults of the sealed images went from 2 to 6 on
+RV32 and from 16 to 33 on Thumb, two of them **single skips**, on
+`verify_sealed` at opt-levels 2 and 3 of Thumb. The two skips and 13 of
+the bit flips were the scenario's, which was corrected; one bit flip
+was the tree's, which now closes it; both are
+[kind A7](#what-the-successful-single-faults-are). The others are of
+the kinds that were listed already.
+
+**Three more layouts of the last state**: the module of the first
+experiment added at the end of the crate, another one (a `SecBytes` and
+two counters, with two functions) added at its start, and both. All 14
+configurations, single faults only:
+
+| | recorded | one module | another | both |
+|---|---:|---:|---:|---:|
+| sealed images whose `.text` differs from the recorded one | | 42 of 42 | 36 of 42 | 42 of 42 |
+| RV32, sealed images: single skips / bit flips | 0 / 4 | 0 / 9 | 0 / 7 | 0 / 8 |
+| Thumb, sealed images: single skips / bit flips | 0 / 18 | 0 / 17 | 0 / 20 | 0 / 17 |
+
+* Every configuration moves, opt-levels 2 and 3 as well. The second
+  module leaves 3+lto alone, on both instruction sets.
+* **No single skip succeeds on a sealed image in any of the four
+  layouts.**
+* The bit flips that the three other layouts have and the recorded one
+  has not are of the kinds of the
+  [list below](#what-the-successful-single-faults-are), and are
+  described there: the source of the copy of the last digest becomes the
+  address of the tree (A5; RV32, `update` at s and z, in all three); the
+  bytes of the entry are read 8 bytes lower (A7; RV32, `verify` at 3, in
+  two); a call lands at the end of a commit (S3; Thumb, `update` at 2,
+  in one), and a second move loses the store of the new root (S3; Thumb,
+  `insert` at z, in all three); the call to the check of the state lands
+  in `SecBytes::from` (S2; RV32, `update` at s, in one).
 * The structure checks do not move: no panic path and no decision on one
-  branch, in both layouts.
+  branch, in the four layouts.
 
 So a count is the count of one layout, and a zero is a zero of one
 layout. What was tried to make the build less sensitive:
 
-* `codegen-units = 1` for the firmware and its dependencies: 39 of the
-  42 sealed images change with the added module, instead of 24. One
-  unit sees every function of the crate, and its inlining decisions
-  follow all of them.
-* Fat LTO, which is two of the seven configurations already: at 3+lto
-  the images do not change; at s+lto they still do (two bytes of code on
-  RV32, the same size and other bytes on Thumb).
+* `codegen-units = 1` for the firmware and its dependencies: in the
+  first experiment 39 of the 42 sealed images changed with the added
+  module, instead of 24. One unit sees every function of the crate, and
+  its inlining decisions follow all of them.
+* Fat LTO, which is two of the seven configurations already: s+lto
+  moved in the first experiment and in the last, 3+lto in the last.
 * Building the generic instances in the firmware and not in the crate
   (`-Zshare-generics=no`) needs a nightly toolchain, and was not tried.
 * A crate of its own for the sources of the tree, which the firmware
@@ -432,6 +475,14 @@ layout. What was tried to make the build less sensitive:
   the images would no longer be built from the crate that ships, and a
   device links the tree with everything else in any case, in a layout
   that no baseline has.
+
+What is not written is a mode of the runner that measures several
+layouts and gates on the worst line of each image. By hand it is what
+the last experiment did: a copy of `src/` with one more module, the
+`src` link of `firmware/vanadium-rs` pointed at the copy, and a
+`--target-dir` of its own, so that nothing in the repository changes.
+One layout more is one run more: three minutes for the single faults of
+the 14 configurations.
 
 What follows for the gate:
 
@@ -448,15 +499,13 @@ What follows for the gate:
   moved the line.
 * The structure checks hold in every layout that was measured, and
   block every change.
-* The quick gate builds two configurations, 3 and s. Opt-level 3 did not
-  move with an unrelated module and opt-level s did: a failure of the
-  quick gate on a change outside the tree is most often on a line of
-  opt-level s.
+* The quick gate builds two configurations, 3 and s. Both move with a
+  change outside the tree.
 
 ## Results
 
 rustc 1.100.0 (0ef1bc386 2026-11-09), `glitchshield` 0.2.0, `purecrypto`
-0.10.9; full run (`--arch all`), 21 minutes on 8 threads of a machine
+0.10.9; full run (`--arch all`), 15 minutes on 8 threads of a machine
 that was doing other work. The counts are **distinct successful
 faults**: a fault is an instant of the run and what is done at it, so
 one instruction and one bit reached at two instants (on two inputs whose
@@ -474,48 +523,55 @@ RV32IMC:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 20 | 15 | 15 | 26 | 14 | 16 | 24 |
-| `verify_protected` | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `verify_sealed` | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `insert_plain` | 188 | 49 | 49 | 190 | 136 | 55 | 186 |
-| `insert_protected` | 0 | 1 | 0 | 126 | 0 | 5 | 128 |
-| `insert_sealed` | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| `update_plain` | 132 | 31 | 31 | 197 | 176 | 48 | 190 |
-| `update_protected` | 7 | 0 | 0 | 0 | 4 | 2 | 0 |
-| `update_sealed` | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| `verify_plain` | 16 | 16 | 16 | 15 | 14 | 17 | 34 |
+| `verify_protected` | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `verify_sealed` | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `insert_plain` | 30 | 71 | 71 | 152 | 134 | 59 | 143 |
+| `insert_protected` | 0 | 0 | 0 | 128 | 0 | 0 | 128 |
+| `insert_sealed` | 0 | 0 | 0 | 2 | 0 | 0 | 0 |
+| `update_plain` | 19 | 20 | 20 | 214 | 175 | 44 | 193 |
+| `update_protected` | 5 | 0 | 0 | 1 | 6 | 0 | 3 |
+| `update_sealed` | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 ARMv6-M Thumb:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 68 | 80 | 86 | 68 | 70 | 82 | 64 |
-| `verify_protected` | 2 | 2 | 2 | 2 | 3 | 2 | 2 |
+| `verify_plain` | 68 | 70 | 79 | 68 | 82 | 80 | 66 |
+| `verify_protected` | 2 | 2 | 2 | 2 | 0 | 2 | 2 |
 | `verify_sealed` | 2 | 2 | 2 | 2 | 0 | 0 | 0 |
-| `insert_plain` | 124 | 103 | 104 | 115 | 152 | 99 | 134 |
-| `insert_protected` | 0 | 0 | 0 | 0 | 1 | 2 | 0 |
-| `insert_sealed` | 0 | 0 | 0 | 0 | 1 | 2 | 0 |
-| `update_plain` | 116 | 94 | 90 | 178 | 226 | 87 | 179 |
-| `update_protected` | 0 | 3 | 3 | 0 | 1 | 0 | 0 |
-| `update_sealed` | 0 | 2 | 2 | 0 | 1 | 0 | 0 |
+| `insert_plain` | 88 | 107 | 102 | 152 | 142 | 107 | 83 |
+| `insert_protected` | 0 | 0 | 0 | 0 | 1 | 5 | 1 |
+| `insert_sealed` | 0 | 0 | 0 | 0 | 1 | 2 | 1 |
+| `update_plain` | 81 | 76 | 72 | 182 | 259 | 89 | 154 |
+| `update_protected` | 0 | 3 | 3 | 0 | 0 | 0 | 0 |
+| `update_sealed` | 0 | 3 | 3 | 0 | 0 | 0 | 0 |
 
 Summed over the seven configurations:
 
 | | plain | protected | sealed |
 |---|---:|---:|---:|
-| RV32, single faults | 1788 | 273 | 2 |
-| RV32, of which one skip | 134 | 0 | 0 |
-| Thumb, single faults | 2319 | 25 | 16 |
-| Thumb, of which one skip | 207 | 0 | 0 |
+| RV32, single faults | 1473 | 273 | 4 |
+| RV32, of which one skip | 105 | 1 | 0 |
+| Thumb, single faults | 2207 | 25 | 18 |
+| Thumb, of which one skip | 190 | 0 | 0 |
 
 What this says and does not say:
 
-* The plain images lose in every configuration, to a skip and to a bit
-  flip. The scenarios can be attacked.
-* **No single skipped instruction succeeds** on an image that uses the
-  library, behind either caller, on either instruction set, in any of
-  the seven configurations.
+* The plain images lose in every configuration to a bit flip, and to a
+  skip in all but six lines of RV32 (`verify_plain` and `update_plain`
+  at opt-levels 1, 2 and 3). The scenarios can be attacked.
+* **No single skipped instruction succeeds** behind the sealed caller,
+  on either instruction set, in any of the seven configurations, nor in
+  the three
+  [other layouts](#when-a-line-moves-without-a-change-to-the-tree) of
+  the same code that were measured. Behind the other caller one does:
+  on `update_protected` at opt-level z on RV32, the `auipc` of a call in
+  the refusing branch of the caller. The `jalr` that follows goes by the
+  return address of the call before, into the accepting sequence
+  (kind A6).
 * The hardened code does **not** stop every single bit flip. Behind the
-  sealed caller 2 succeed on RV32, on one line of 21, and 16 on Thumb,
+  sealed caller 4 succeed on RV32, on two lines of 21, and 18 on Thumb,
   on 9 lines of 21. What they are is in
   [the next section](#what-the-successful-single-faults-are).
 * The `_protected` images have more, and on RV32 two lines have nearly
@@ -523,12 +579,12 @@ What this says and does not say:
   instruction of the loop of a comparison, with one bit changed, goes to
   the accepting sequence of the caller, at each pass of the loop. That
   is the caller's pattern, not the tree: the sealed twins of the two
-  lines have none.
-* The fault space of an image that uses the library is 6 to 19 times
+  lines have 2 and none, of another kind.
+* The fault space of an image that uses the library is 6 to 22 times
   that of its plain twin (more instructions, each one a place to
-  strike), so the counts are not rates. At opt-level s on RV32, `verify_sealed` takes
-  198 416 instruction bit flips and none succeeds; `verify_plain` takes
-  22 544 and 22 succeed.
+  strike), so the counts are not rates. At opt-level s on RV32,
+  `verify_sealed` takes 197 600 instruction bit flips and 2 succeed;
+  `verify_plain` takes 21 776 and 13 succeed.
 * A count is the count of one layout of the code: see
   [When a line moves without a change to the tree](#when-a-line-moves-without-a-change-to-the-tree).
 * None of the successes inverts a decision: see
@@ -538,7 +594,7 @@ What this says and does not say:
 
 The single faults that succeeded on the tree as it was before the checks
 named below, and those that are left, were run again with
-`--trace-fault` and the path read. They are of nine kinds. The table
+`--trace-fault` and the path read. They are of ten kinds. The table
 counts the `_sealed` images, summed over the configurations: as the
 first version of this document read them (the tree of commit `c5cf349`,
 85 single faults on RV32 and 94 on Thumb, 11 and 4 of them single
@@ -552,8 +608,9 @@ Faults after which the **request is accepted**:
 | A2 | the stored root is compared with itself | 0 | 20 | 0 | 0 |
 | A3 | the operand of `size.eq(0)` is not zero | 0 | 33 | 0 | 0 |
 | A4 | the `TRUE` of an earlier decision is taken for the answer | 0 | 3 | 0 | 0 |
-| A5 | the digest that is compared is a copy of the root | 1 | 2 | 2 | 12 |
+| A5 | the digest that is compared is a copy of the root | 1 | 2 | 4 | 13 |
 | A6 | a jump lands in the accepting sequence of the caller | 0 | 0 | 0 | 0 |
+| A7 | the entry that is hashed is not the entry of the request | 0 | 0 | 0 | 0 |
 
 Faults after which the request is refused and the **trusted state has
 changed**:
@@ -567,12 +624,13 @@ Faults after which an honest **commit is accepted and not made**:
 
 | | Kind | RV32 before | Thumb before | RV32 now | Thumb now |
 |---|---|---:|---:|---:|---:|
-| S3 | the answer is `TRUE` and the root is the one before | not measured | not measured | 0 | 2 |
+| S3 | the answer is `TRUE` and the root is the one before | not measured | not measured | 0 | 3 |
 
 A6 is a kind of the `_protected` caller only: 20 and 3 then, and most
-of the 273 and 25 single faults of those images now. They have the
-faults of their sealed twins as well, and a few others that were not
-all read.
+of the 273 and 25 single faults of those images now, with the one
+single skip. They have the faults of their sealed twins as well, and a
+few others that were not all read. A7 has a line of zeros: it was found
+between the two readings, and is described below.
 
 The same, step by step. Each line is the tree with one more change,
 measured on the 14 configurations with the runner as it was at that
@@ -599,6 +657,9 @@ accepted request ended as timeouts. They were not read one by one.
 | the last entry and the size are no longer read back | | 1 / 6 | 0 / 27 |
 | an update to the same entry is refused | S3 | 0 / 3 | 0 / 17 |
 | the way out that only a fault takes calls the handler | S3 | 0 / 2 | 0 / 16 |
+| *the crate changes around the tree* | | 0 / 6 | 2 / 31 |
+| *a request to verify or to insert has one entry* | A7 | 0 / 5 | 0 / 19 |
+| a verification hashes its entry before it checks the state | A7 | 0 / 4 | 0 / 18 |
 
 A line does not always go down. A change moves the code, and a fault
 that needs two functions to be neighbours, or a register to hold a
@@ -609,7 +670,9 @@ state after a commit closes nothing in these images, and three single
 skips in
 [another layout of the same code](#when-a-line-moves-without-a-change-to-the-tree).
 The two read-backs that were removed closed nothing: the faults that
-appear on their line are elsewhere, in code that moved.
+appear on their line are elsewhere, in code that moved. The line where
+the crate changes is the same tree in
+[another layout](#when-a-line-moves-without-a-change-to-the-tree).
 
 **A1** (`verify`, `update`; then `insert`). `verify_proof` validated its
 answer with `ok.verify()` before it recorded it. `GsBool::verify`
@@ -659,27 +722,38 @@ then kept its copy of the answer: a store that one bit turns into a load
 gave that `TRUE` for the answer. No check was added for it, and none
 succeeds in these images.
 
-**A5** (`verify`, `update`). The digest that a proof gives is computed
-into a buffer on the stack, and compared there. Both comparisons read
-that buffer.
+**A5** (all three). The digest that a proof gives is computed into a
+buffer on the stack, and compared there. Both comparisons read that
+buffer.
 
-*Left: 2 on RV32 (`update` at opt-level 1), 12 on Thumb (`verify` at
-opt-levels 1, 2, 3 and s, `update` at 2 and 3).* On Thumb, one bit in
-the instruction that sets the address of the buffer for the last hash
-(`add r0, sp, #0x50`) sends the digest elsewhere, and the buffer keeps
-what was there before: a copy of the root, which the image left on its
-stack before the operation, when it read the request and built the
-state of the tree. On RV32, the source of the copy of the last digest
-(`c.addi a1, sp, 28`) becomes a word read from the stack
-(`c.lw a1, 84(s0)`), which points into the frame of `main`, at the
-request, whose first bytes are the root. These copies are the image's,
-and any plain copy of the root left in memory does the same: a device
-that loads the root of a session leaves one where it parsed it. Clearing
-the buffers in the tree before the hashes was measured twice and
-dropped: the single faults of the sealed images of Thumb went from 16 to
-33 and from 28 to 46, with 2 and 3 single skips, at the instructions
-that clear. The hash returns its digest by value, and where it is
-written is the compiler's choice.
+*Left: 4 on RV32 (`verify` and `insert` at opt-level s), 13 on Thumb
+(`verify` at opt-levels 1, 2, 3 and s, `update` at 2 and 3, `insert` at
+s+lto).* In all but one, the digest of the last node is copied from
+another address: one bit of the instruction that sets the source of the
+copy adds 128 or 512 to it (`add r0, sp, #0x38` becomes
+`add r0, sp, #0xb8`, `c.addi a1, sp, 56` becomes `c.addi a1, sp, 184`).
+The source is then in the frame of `main`, at the state that the image
+built there before it moved it to its place, and the first bytes of the
+state are the root. In the last one (`insert` at s+lto on Thumb) the
+move that sets the source (`mov r1, r4`) becomes a shift
+(`lsls r1, r4, #0x18`) that gives the address of the input registers of
+the simulated device, where the request starts with the root. These
+copies are the image's, and the image runs one operation just after it
+has built the state: the copy is always the root of the moment. Any
+plain copy of the root left in memory does the same. A device that loads
+the root of a session leaves one where it parsed it, which is the root
+until the first commit.
+
+In [three other layouts](#when-a-line-moves-without-a-change-to-the-tree)
+of the same code, on RV32, the source of the copy is not the image's:
+`c.mv a1, s0` becomes `c.mv a1, s8`, and `s8` is where the caller keeps
+the address of the tree, whose first field is the root.
+
+Clearing the buffers in the tree before the hashes was measured twice
+and dropped: the single faults of the sealed images of Thumb went from
+16 to 33 and from 28 to 46, with 2 and 3 single skips, at the
+instructions that clear. The hash returns its digest by value, and where
+it is written is the compiler's choice.
 
 **A6** (all three, `_protected` caller only). The operation is inlined
 into its caller, so the sequence that writes the command word is a short
@@ -688,6 +762,46 @@ jump away from the checks: a branch of a loop whose target changes, a
 is `c.bne`), a call whose `auipc` moves it 4 KiB. The sealed caller has
 none of them: its command word is not in the code, and the flow
 signature that would give it was not granted.
+
+**A7** (`verify`). The tree answers for the entry that reaches its hash,
+and an `Entry` is two plain words that the caller loads from the
+request. None succeeds in the images of the tables. The kind was found
+when
+[the crate changed around the tree](#when-a-line-moves-without-a-change-to-the-tree),
+in two ways, and model d has a third:
+
+* **One skipped instruction**, Thumb at opt-levels 2 and 3, and six bit
+  flips of the same instruction (one more bit flip on RV32 at opt-level
+  1 went with the same correction): the load of the counter of the
+  request in the caller, before the tree is called
+  (`ldr r5, [r1, #0x1c]`). The
+  register kept what the setup of the image had left in it, the counter
+  of the second entry of the request, which the runner filled for every
+  operation with the next version of the first. In the replay of a page
+  one commit behind, that is the entry that the tree holds, and the tree
+  verified it. This was the scenario's: a request to verify or to insert
+  now carries one entry. On a device the counter of a page comes with
+  the page, and the counter that the tree holds for it is in no register
+  before the proof is verified, unless another value happens to be the
+  same number: see [Limits](#limits).
+* One bit in a callee, RV32 at opt-level s. `verify_proof` checked the
+  state before it hashed the entry, and the counter waited in a
+  callee-saved register during the check. `SecBytes::verify` does not
+  use that register, and at the last pass of its loop the increment of a
+  pointer (`c.addi a1, a1, 1`) becomes, with one bit, the increment of
+  the counter (`c.addi s1, s1, 1`): counter 8 is counter 9.
+  `verify_proof` now hashes the entry before it calls anything else. The
+  bit flip was there in each of the four layouts that were measured, and
+  is gone in each.
+* One bit of the register of the counter: see model d,
+  [below](#the-other-models).
+
+In two of the other layouts one is left, on RV32 at opt-level 3: the
+address of the bytes of the entry, for its hash, is 8 lower with one bit
+(`c.addi a1, sp, 88` becomes `c.addi a1, sp, 80`), where the stack holds
+the bytes of the last entry of the tree, which the setup of the image
+parsed. A page that is not in the tree is accepted with the proof of the
+last entry.
 
 **S1** (`insert`, `update`). `gs_if!` checks its condition twice on the
 way in, and nothing in the block or after it checked it again. The block
@@ -714,7 +828,18 @@ makes the digest of the attacker the root. A fourth protected word now
 holds the XOR of the size, of the two words of the last entry and of a
 constant: only a commit moves it, with the words, and every operation
 checks it. The two comparisons of the digest must return the same word,
-which the result of `from` is not. None is left.
+which the result of `from` is not. None is left in the images of the
+tables. In one of the
+[other layouts](#when-a-line-moves-without-a-change-to-the-tree), on
+RV32 at opt-level s, one is: in `update`, the call to the check of the
+state that follows the hash of the entry lands in `SecBytes::from`, 512
+bytes away, with the address of the tree as the destination and, in the
+register of the second argument, the address of the leaf. The root of
+the tree is the leaf of the request, the request is refused, and the
+same entry would verify afterwards with an empty proof. With the check
+of the state first, as it was, that layout does not have this fault and
+has the one of A7: the order that closes A7 in the four layouts opens
+this one in one of them.
 
 **S3** (`insert`, `update`; found when the honest commits were
 attacked). The device goes on with the new version of a page and the
@@ -744,20 +869,26 @@ update is refused. Against the fourth, the state is checked again when a
 commit has written it: what is at another address does not have the sum
 of a state.
 
-*Left: 2, Thumb at opt-level z, one on `insert` and one on `update`.*
-Each is one bit that does two things to the store of the new root. In
-`insert`, the move that sets the destination of the copy (`mov r0, r6`)
-writes `r4` instead: the copy does not go to the tree, and `r4` was the
-pointer to the new root, now the pointer to the tree. In `update`,
-inside `memcpy`, `adds r5, r0, r3` becomes `adds r1, r0, r3`: the source
-is the destination, and the end of the first loop, which `r5` should
-have been, is what the caller had there, the address of the new root.
-The root of the tree is copied over the new root. In both, the read-back
-compares the stored root with itself. A check of the stored root against
-the digest of the verification, after the store, closes these two and
-was dropped: the digest that is kept is one more copy of the old root,
-in the buffer where the new one is computed, and 3 bit flips of RV32
-used it (sealed images: RV32 3 to 5, Thumb 17 to 15).
+*Left: 3, Thumb: `update` at opt-levels 2 and 3, `insert` at z.* In
+`update`, the answer of the commit leaves the function in `r4`, and
+while the commit hashes, `r4` still holds the answer of the verification
+of the old entry, a `TRUE` that nothing needs any more. One bit of a
+branch of the loop over the proof (`b 0x20000624` becomes
+`b 0x20000622`) lands one instruction after the move that sets the
+answer of a refusal, on the jump to the way out: the `TRUE` of the
+verification is recorded and returned as the answer of a commit that has
+not written anything. In another layout a call lands at the end of the
+commit in the same way, on the instruction that computes its answer.
+Nothing in the tree decides in which register the compiler leaves a
+value that is dead. In `insert` at z, the move that sets the destination
+of the copy of the new root (`mov r0, r6`) writes `r4` instead: the copy
+does not go to the tree, and `r4` was the pointer to the new root, now
+the pointer to the tree, so that the read-back compares the stored root
+with itself. A check of the stored root against the digest of the
+verification, after the store, closes that one and was dropped: the
+digest that is kept is one more copy of the old root, in the buffer
+where the new one is computed, and 3 bit flips of RV32 used it (sealed
+images then: RV32 3 to 5, Thumb 17 to 15).
 
 ### The other models
 
@@ -767,29 +898,29 @@ RV32IMC:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 2 / 4 / 18 | 2 / 4 / 13 | 2 / 4 / 13 | 4 / 6 / 22 | 2 / 4 / 12 | 2 / 4 / 14 | 4 / 6 / 20 |
-| `verify_protected` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `verify_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `insert_plain` | 14 / 19 / 174 | 2 / 6 / 47 | 2 / 6 / 47 | 15 / 23 / 175 | 10 / 16 / 126 | 2 / 6 / 53 | 9 / 14 / 177 |
-| `insert_protected` | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 0 | 0 / 0 / 126 | 0 / 0 / 0 | 0 / 0 / 5 | 0 / 0 / 128 |
-| `insert_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `update_plain` | 11 / 15 / 121 | 2 / 5 / 29 | 2 / 5 / 29 | 16 / 22 / 181 | 13 / 16 / 163 | 2 / 5 / 46 | 16 / 20 / 174 |
-| `update_protected` | 0 / 0 / 7 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 4 | 0 / 0 / 2 | 0 / 0 / 0 |
-| `update_sealed` | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `verify_plain` | 0 / 2 / 16 | 0 / 2 / 16 | 0 / 2 / 16 | 2 / 4 / 13 | 2 / 4 / 12 | 2 / 4 / 15 | 6 / 8 / 28 |
+| `verify_protected` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `verify_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `insert_plain` | 1 / 3 / 29 | 7 / 12 / 64 | 7 / 12 / 64 | 10 / 15 / 142 | 8 / 11 / 126 | 5 / 8 / 54 | 9 / 13 / 134 |
+| `insert_protected` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 128 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 128 |
+| `insert_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `update_plain` | 0 / 2 / 19 | 0 / 2 / 20 | 0 / 2 / 20 | 15 / 20 / 199 | 13 / 17 / 162 | 2 / 5 / 42 | 16 / 23 / 177 |
+| `update_protected` | 0 / 0 / 5 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 1 | 1 / 1 / 5 | 0 / 0 / 0 | 0 / 0 / 3 |
+| `update_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 
 ARMv6-M Thumb:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 6 / 3 / 62 | 8 / 4 / 72 | 8 / 4 / 78 | 6 / 2 / 62 | 7 / 7 / 63 | 8 / 4 / 74 | 6 / 2 / 58 |
-| `verify_protected` | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 3 | 0 / 0 / 2 | 0 / 0 / 2 |
+| `verify_plain` | 6 / 3 / 62 | 6 / 2 / 64 | 6 / 2 / 73 | 6 / 2 / 62 | 9 / 10 / 73 | 8 / 4 / 72 | 6 / 2 / 60 |
+| `verify_protected` | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 2 |
 | `verify_sealed` | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `insert_plain` | 10 / 9 / 114 | 8 / 8 / 95 | 8 / 8 / 96 | 9 / 8 / 106 | 13 / 17 / 139 | 8 / 8 / 91 | 11 / 10 / 123 |
-| `insert_protected` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 2 | 0 / 0 / 0 |
-| `insert_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 2 | 0 / 0 / 0 |
-| `update_plain` | 13 / 14 / 103 | 9 / 6 / 85 | 7 / 5 / 83 | 17 / 19 / 161 | 20 / 23 / 206 | 7 / 5 / 80 | 18 / 20 / 161 |
-| `update_protected` | 0 / 0 / 0 | 0 / 0 / 3 | 0 / 0 / 3 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `update_sealed` | 0 / 0 / 0 | 0 / 0 / 2 | 0 / 0 / 2 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `insert_plain` | 6 / 3 / 82 | 9 / 6 / 98 | 9 / 6 / 93 | 11 / 10 / 141 | 12 / 15 / 130 | 10 / 8 / 97 | 8 / 6 / 75 |
+| `insert_protected` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 5 | 0 / 0 / 1 |
+| `insert_sealed` | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 1 | 0 / 0 / 2 | 0 / 0 / 1 |
+| `update_plain` | 6 / 3 / 75 | 6 / 3 / 70 | 4 / 2 / 68 | 18 / 20 / 164 | 22 / 28 / 237 | 7 / 5 / 82 | 15 / 19 / 139 |
+| `update_protected` | 0 / 0 / 0 | 0 / 0 / 3 | 0 / 0 / 3 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `update_sealed` | 0 / 0 / 0 | 0 / 0 / 3 | 0 / 0 / 3 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 
 `d / e`, sampled where marked `*` (100 000 trials per image and input):
 
@@ -797,51 +928,59 @@ RV32IMC:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 11* / 548 | 6* / 523 | 6* / 523 | 22* / 849 | 6* / 440 | 5* / 510 | 7* / 812 |
-| `verify_protected` | 0* / 0* | 23* / 0* | 23* / 0* | 2* / 0* | 27* / 0* | 26* / 0* | 26* / 0* |
-| `verify_sealed` | 0* / 0* | 23* / 0* | 23* / 0* | 2* / 0* | 27* / 0* | 26* / 0* | 21* / 0* |
-| `insert_plain` | 238* / 2500* | 10* / 684* | 10* / 684* | 301* / 2787* | 249* / 1263* | 7* / 674* | 532* / 1811* |
-| `insert_protected` | 0* / 0* | 13* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
-| `insert_sealed` | 0* / 0* | 13* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
-| `update_plain` | 285* / 2085* | 475* / 548* | 475* / 548* | 419* / 2552* | 636* / 1294* | 444* / 542* | 442* / 2510* |
-| `update_protected` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 1* | 1* / 0* | 0* / 0* | 0* / 0* |
-| `update_sealed` | 0* / 0* | 0* / 0* | 0* / 0* | 1* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
+| `verify_plain` | 7* / 7 | 5* / 2 | 5* / 2 | 10* / 422 | 5* / 428 | 6* / 518 | 7* / 1117 |
+| `verify_protected` | 0* / 0* | 1* / 0* | 1* / 0* | 4* / 0* | 0* / 1* | 0* / 0* | 0* / 0* |
+| `verify_sealed` | 0* / 0* | 1* / 0* | 1* / 0* | 4* / 0* | 0* / 1* | 0* / 0* | 0* / 0* |
+| `insert_plain` | 485* / 399* | 17* / 2397* | 17* / 2397* | 285* / 1713* | 517* / 1159* | 10* / 1300* | 563* / 1796* |
+| `insert_protected` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 1* | 0* / 0* | 0* / 0* |
+| `insert_sealed` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
+| `update_plain` | 451* / 19* | 472* / 4* | 472* / 4* | 684* / 2436* | 634* / 1610* | 449* / 543* | 426* / 2453* |
+| `update_protected` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 43* | 0* / 0* | 0* / 0* |
+| `update_sealed` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 1* | 0* / 0* | 0* / 0* | 0* / 0* |
 
 ARMv6-M Thumb:
 
 | image | 1 | 2 | 3 | s | z | 3+lto | s+lto |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `verify_plain` | 45 / 622 | 53 / 551 | 53 / 547 | 45 / 640 | 14* / 1572 | 21 / 534 | 21 / 494 |
-| `verify_protected` | 1* / 0* | 37* / 0* | 40* / 0* | 1* / 0* | 0* / 0* | 38* / 0* | 1* / 0* |
-| `verify_sealed` | 1* / 0* | 37* / 0* | 40* / 0* | 1* / 0* | 0* / 0* | 38* / 0* | 1* / 0* |
-| `insert_plain` | 33* / 2049* | 36* / 888* | 34* / 887* | 30* / 1791* | 93* / 1627* | 30* / 871* | 27* / 3121* |
+| `verify_plain` | 33 / 700 | 41 / 520 | 41 / 508 | 33 / 543 | 13* / 1876 | 20 / 508 | 19 / 402 |
+| `verify_protected` | 2* / 0* | 2* / 0* | 3* / 0* | 1* / 0* | 0* / 0* | 1* / 0* | 2* / 0* |
+| `verify_sealed` | 2* / 0* | 2* / 0* | 3* / 0* | 1* / 0* | 0* / 0* | 1* / 0* | 1* / 0* |
+| `insert_plain` | 29* / 1083* | 27* / 1412* | 25* / 1412* | 23* / 2284* | 75* / 1469* | 34* / 1435* | 15* / 1495* |
 | `insert_protected` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
-| `insert_sealed` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 1* | 0* / 0* | 0* / 0* | 0* / 0* |
-| `update_plain` | 38* / 2996* | 46* / 705* | 46* / 555* | 106* / 2361* | 184* / 2248* | 25* / 537* | 118* / 3179* |
-| `update_protected` | 0* / 0* | 1* / 0* | 3* / 0* | 0* / 0* | 0* / 2* | 0* / 0* | 0* / 0* |
-| `update_sealed` | 0* / 0* | 1* / 0* | 3* / 0* | 0* / 0* | 0* / 1* | 0* / 0* | 0* / 0* |
+| `insert_sealed` | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
+| `update_plain` | 20* / 732* | 45* / 562* | 43* / 384* | 129* / 3318* | 353* / 2514* | 29* / 534* | 118* / 2156* |
+| `update_protected` | 0* / 0* | 1* / 0* | 1* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
+| `update_sealed` | 0* / 0* | 1* / 0* | 1* / 0* | 0* / 0* | 0* / 0* | 0* / 0* | 0* / 0* |
 
-* **b** (two consecutive skips). None succeeds on an image that uses the
-  library, in any configuration of either instruction set.
-* **d** (register bit). On the verification of a page the successes are
-  one bit of one register: the scenario replays the page at counter 8
-  when the tree holds it at counter 9, the counter sits in a register
-  from the request to the hash, and bit 0 of that register makes the
-  entry the current one. The count, 0 to 40, follows how long the
-  compiler keeps the counter in a register. An `Entry` is plain data:
-  the tree cannot tell a flipped request from another request, and what
-  protects the entry between the host and the hash is its caller's. The
-  13 of `insert` at opt-level 2 on RV32 are bits of the return address
-  while a comparison of the root runs: it returns further down in its
-  caller, behind the checks of the commit. The few others were not read
-  one by one.
-* **e** (two glitches). 5 pairs succeed in the samples of all the images
-  that use the library, and each needs both of its skips: in four, one
-  skip loses the store or the hash of a new root and the other is in the
-  comparison that would have seen it; the fifth is the load of a
-  constant in `FlowSig::grant` and the move that sets an argument of
-  that call. The sample is 100 000 pairs per input out of several
-  millions: these counts are a floor.
+* **b** (two consecutive skips). None succeeds on a sealed image, in any
+  configuration of either instruction set. One does on
+  `update_protected` at opt-level z on RV32: it starts with the single
+  skip of that image.
+* **d** (register bit). On the verification of a page the scenario
+  replays the page at counter 8 when the tree holds it at counter 9, and
+  bit 0 of the register of the counter makes the entry the current one
+  (kind A7). The count follows how long the compiler keeps the counter
+  in a register. With the state checked between the request and the
+  hash, `verify_sealed` had 2 to 29 of them per configuration on RV32
+  and 0 to 37 on Thumb, 146 and 46 in all; with the entry hashed first
+  it has 0 to 4 and 0 to 3, 6 and 10 in all, on the same crate and the
+  same samples. By the instructions they are at, those that are left
+  flip the counter while the caller writes the bytes of the entry, or a
+  pointer while a digest is copied, which then comes from the copy of
+  the root that the image left (A5); they were not traced one by one.
+  An `Entry` is plain data: the tree cannot tell a flipped request from
+  another request, and what protects the entry between the host and the
+  hash is its caller's.
+* **e** (two glitches). On the sealed images 2 pairs succeed in the
+  samples, both on RV32, and each needs both of its skips: in `update`
+  at opt-level s, one skip loses the store of the new root and the other
+  is in the comparison that would have seen it; in `verify` at z, one is
+  the load of a field of the request in the caller and the other is in a
+  `memcpy`. The `_protected` images have the second pair, one more of
+  the first sort, and 43 pairs at opt-level z on RV32 that contain the
+  single skip of `update_protected`. None succeeds in the samples of
+  Thumb. The sample is 100 000 pairs per input out of several millions:
+  these counts are a floor.
 
 ### Every outcome, at one configuration
 
@@ -853,86 +992,86 @@ RV32IMC:
 
 | model | image | trials | successful faults | detected | no effect | crash | timeout |
 |---|---|---:|---:|---:|---:|---:|---:|
-| a skip | `verify_plain` | 950 | 4 | 0 | 731 | 208 | 5 |
-| a skip | `verify_sealed` | 8462 | 0 | 1794 | 6227 | 430 | 11 |
-| a skip | `insert_plain` | 2349 | 15 | 0 | 1871 | 432 | 25 |
-| a skip | `insert_sealed` | 13465 | 0 | 5443 | 7130 | 862 | 30 |
-| a skip | `update_plain` | 2017 | 16 | 0 | 1621 | 367 | 12 |
-| a skip | `update_sealed` | 13376 | 0 | 5473 | 7061 | 823 | 19 |
-| b two skips | `verify_plain` | 947 | 6 | 0 | 620 | 312 | 6 |
-| b two skips | `verify_sealed` | 8459 | 0 | 1929 | 5903 | 612 | 15 |
-| b two skips | `insert_plain` | 2346 | 23 | 0 | 1600 | 680 | 33 |
-| b two skips | `insert_sealed` | 13462 | 0 | 5830 | 6314 | 1274 | 44 |
-| b two skips | `update_plain` | 2014 | 22 | 0 | 1383 | 585 | 23 |
-| b two skips | `update_sealed` | 13373 | 0 | 5877 | 6261 | 1212 | 23 |
-| c instruction bit | `verify_plain` | 22544 | 22 | 0 | 11200 | 11006 | 304 |
-| c instruction bit | `verify_sealed` | 198416 | 0 | 28281 | 105020 | 64379 | 736 |
-| c instruction bit | `insert_plain` | 55168 | 175 | 0 | 29135 | 25281 | 512 |
-| c instruction bit | `insert_sealed` | 315632 | 0 | 87621 | 121940 | 105141 | 930 |
-| c instruction bit | `update_plain` | 47152 | 181 | 0 | 24647 | 21974 | 346 |
-| c instruction bit | `update_sealed` | 310960 | 0 | 87298 | 119316 | 103560 | 786 |
-| d register bit | `verify_plain` | 300000* | 22 | 0 | 252254 | 37087 | 10633 |
-| d register bit | `verify_sealed` | 300000* | 2 | 8329 | 252704 | 36838 | 2127 |
-| d register bit | `insert_plain` | 300000* | 301 | 0 | 245720 | 48592 | 5355 |
-| d register bit | `insert_sealed` | 300000* | 0 | 18523 | 242949 | 37548 | 980 |
-| d register bit | `update_plain` | 300000* | 419 | 0 | 250092 | 43344 | 6126 |
-| d register bit | `update_sealed` | 300000* | 1 | 13706 | 246396 | 38851 | 1046 |
-| e two glitches | `verify_plain` | 149004 | 849 | 0 | 89933 | 56421 | 1341 |
-| e two glitches | `verify_sealed` | 300000* | 0 | 111485 | 162026 | 25353 | 1136 |
-| e two glitches | `insert_plain` | 300000* | 2787 | 0 | 198816 | 91572 | 4488 |
-| e two glitches | `insert_sealed` | 300000* | 0 | 153256 | 118119 | 27270 | 1355 |
-| e two glitches | `update_plain` | 295370* | 2552 | 0 | 194416 | 94810 | 3345 |
-| e two glitches | `update_sealed` | 300000* | 0 | 152156 | 118587 | 28054 | 1203 |
-   verify_sealed a: detected 21.2 %, crash 5.1 %
-   verify_sealed c: detected 14.3 %, crash 32.4 %
-   insert_sealed a: detected 40.4 %, crash 6.4 %
-   insert_sealed c: detected 27.8 %, crash 33.3 %
-   update_sealed a: detected 40.9 %, crash 6.2 %
-   update_sealed c: detected 28.1 %, crash 33.3 %
+| a skip | `verify_plain` | 899 | 2 | 0 | 701 | 195 | 0 |
+| a skip | `verify_sealed` | 8414 | 0 | 1812 | 6194 | 396 | 12 |
+| a skip | `insert_plain` | 2281 | 10 | 0 | 1826 | 425 | 17 |
+| a skip | `insert_sealed` | 13397 | 0 | 5458 | 7084 | 838 | 17 |
+| a skip | `update_plain` | 1949 | 15 | 0 | 1570 | 351 | 12 |
+| a skip | `update_sealed` | 13308 | 0 | 5483 | 7001 | 815 | 9 |
+| b two skips | `verify_plain` | 896 | 4 | 0 | 590 | 297 | 3 |
+| b two skips | `verify_sealed` | 8411 | 0 | 1953 | 5859 | 575 | 24 |
+| b two skips | `insert_plain` | 2278 | 15 | 0 | 1568 | 659 | 32 |
+| b two skips | `insert_sealed` | 13394 | 0 | 5834 | 6300 | 1232 | 28 |
+| b two skips | `update_plain` | 1946 | 20 | 0 | 1339 | 563 | 23 |
+| b two skips | `update_sealed` | 13305 | 0 | 5880 | 6215 | 1193 | 17 |
+| c instruction bit | `verify_plain` | 21776 | 13 | 0 | 10555 | 11043 | 159 |
+| c instruction bit | `verify_sealed` | 197600 | 2 | 28959 | 103871 | 64125 | 642 |
+| c instruction bit | `insert_plain` | 54240 | 142 | 0 | 28721 | 24947 | 382 |
+| c instruction bit | `insert_sealed` | 314656 | 2 | 87714 | 121480 | 104703 | 757 |
+| c instruction bit | `update_plain` | 46000 | 199 | 0 | 23829 | 21624 | 344 |
+| c instruction bit | `update_sealed` | 309808 | 0 | 87463 | 118490 | 103148 | 707 |
+| d register bit | `verify_plain` | 300000* | 10 | 0 | 252578 | 44312 | 3098 |
+| d register bit | `verify_sealed` | 300000* | 4 | 8176 | 248568 | 40629 | 2621 |
+| d register bit | `insert_plain` | 300000* | 285 | 0 | 246342 | 52144 | 1206 |
+| d register bit | `insert_sealed` | 300000* | 0 | 18457 | 243467 | 37746 | 330 |
+| d register bit | `update_plain` | 300000* | 684 | 0 | 243820 | 53710 | 1719 |
+| d register bit | `update_sealed` | 300000* | 0 | 13815 | 246814 | 39096 | 275 |
+| e two glitches | `verify_plain` | 133364 | 422 | 0 | 82779 | 49848 | 90 |
+| e two glitches | `verify_sealed` | 300000* | 0 | 112050 | 162735 | 23994 | 1221 |
+| e two glitches | `insert_plain` | 300000* | 1713 | 0 | 200825 | 92551 | 3489 |
+| e two glitches | `insert_sealed` | 300000* | 0 | 154297 | 118203 | 26482 | 1018 |
+| e two glitches | `update_plain` | 280631* | 2436 | 0 | 186294 | 88444 | 3230 |
+| e two glitches | `update_sealed` | 300000* | 1 | 152733 | 118597 | 27884 | 785 |
+   verify_sealed a: detected 21.5 %, crash 4.7 %
+   verify_sealed c: detected 14.7 %, crash 32.5 %
+   insert_sealed a: detected 40.7 %, crash 6.3 %
+   insert_sealed c: detected 27.9 %, crash 33.3 %
+   update_sealed a: detected 41.2 %, crash 6.1 %
+   update_sealed c: detected 28.2 %, crash 33.3 %
 
 ARMv6-M Thumb:
 
 | model | image | trials | successful faults | detected | no effect | crash | timeout |
 |---|---|---:|---:|---:|---:|---:|---:|
-| a skip | `verify_plain` | 590 | 6 | 0 | 395 | 168 | 18 |
-| a skip | `verify_sealed` | 9008 | 0 | 1776 | 6632 | 570 | 30 |
-| a skip | `insert_plain` | 2322 | 9 | 0 | 1757 | 539 | 15 |
-| a skip | `insert_sealed` | 14722 | 0 | 5455 | 7968 | 1275 | 24 |
-| a skip | `update_plain` | 2024 | 17 | 0 | 1522 | 476 | 9 |
-| a skip | `update_sealed` | 14682 | 0 | 5476 | 7955 | 1238 | 13 |
-| b two skips | `verify_plain` | 587 | 2 | 0 | 323 | 237 | 24 |
-| b two skips | `verify_sealed` | 9005 | 0 | 1992 | 6282 | 689 | 42 |
-| b two skips | `insert_plain` | 2319 | 8 | 0 | 1528 | 772 | 10 |
-| b two skips | `insert_sealed` | 14719 | 0 | 5725 | 7310 | 1653 | 31 |
-| b two skips | `update_plain` | 2021 | 19 | 0 | 1331 | 661 | 9 |
-| b two skips | `update_sealed` | 14679 | 0 | 5767 | 7266 | 1632 | 14 |
-| c instruction bit | `verify_plain` | 9824 | 62 | 0 | 4565 | 4891 | 269 |
-| c instruction bit | `verify_sealed` | 145280 | 2 | 23199 | 75275 | 45510 | 1293 |
-| c instruction bit | `insert_plain` | 38304 | 106 | 0 | 21325 | 16670 | 182 |
-| c instruction bit | `insert_sealed` | 238256 | 0 | 68447 | 93146 | 76068 | 595 |
-| c instruction bit | `update_plain` | 33392 | 161 | 0 | 18285 | 14844 | 98 |
-| c instruction bit | `update_sealed` | 237664 | 0 | 67936 | 91599 | 77896 | 233 |
-| d register bit | `verify_plain` | 284380 | 45 | 0 | 242759 | 38868 | 2692 |
-| d register bit | `verify_sealed` | 300000* | 1 | 10364 | 237735 | 49669 | 2231 |
-| d register bit | `insert_plain` | 300000* | 30 | 0 | 248687 | 50926 | 353 |
-| d register bit | `insert_sealed` | 300000* | 0 | 19594 | 227500 | 52648 | 258 |
-| d register bit | `update_plain` | 300000* | 106 | 0 | 248670 | 51051 | 154 |
-| d register bit | `update_sealed` | 300000* | 0 | 18031 | 231768 | 50179 | 22 |
-| e two glitches | `verify_plain` | 57144 | 640 | 0 | 26456 | 26708 | 2951 |
-| e two glitches | `verify_sealed` | 300000* | 0 | 103977 | 163429 | 30533 | 2061 |
-| e two glitches | `insert_plain` | 300000* | 1791 | 0 | 179016 | 115056 | 2964 |
-| e two glitches | `insert_sealed` | 300000* | 1 | 139965 | 120510 | 38438 | 1086 |
-| e two glitches | `update_plain` | 300000* | 2361 | 0 | 172028 | 122316 | 2195 |
-| e two glitches | `update_sealed` | 300000* | 0 | 139315 | 121109 | 38773 | 803 |
-   verify_sealed a: detected 19.7 %, crash 6.3 %
-   verify_sealed c: detected 16.0 %, crash 31.3 %
-   insert_sealed a: detected 37.1 %, crash 8.7 %
-   insert_sealed c: detected 28.7 %, crash 31.9 %
-   update_sealed a: detected 37.3 %, crash 8.4 %
-   update_sealed c: detected 28.6 %, crash 32.8 %
+| a skip | `verify_plain` | 530 | 6 | 0 | 353 | 159 | 9 |
+| a skip | `verify_sealed` | 8933 | 0 | 1785 | 6593 | 537 | 18 |
+| a skip | `insert_plain` | 2452 | 11 | 0 | 1885 | 535 | 17 |
+| a skip | `insert_sealed` | 14857 | 0 | 5503 | 8055 | 1273 | 26 |
+| a skip | `update_plain` | 1920 | 18 | 0 | 1438 | 456 | 8 |
+| a skip | `update_sealed` | 14578 | 0 | 5482 | 7857 | 1222 | 17 |
+| b two skips | `verify_plain` | 527 | 2 | 0 | 299 | 216 | 9 |
+| b two skips | `verify_sealed` | 8930 | 0 | 2001 | 6270 | 635 | 24 |
+| b two skips | `insert_plain` | 2449 | 10 | 0 | 1689 | 730 | 17 |
+| b two skips | `insert_sealed` | 14854 | 0 | 5772 | 7421 | 1631 | 30 |
+| b two skips | `update_plain` | 1917 | 20 | 0 | 1267 | 622 | 7 |
+| b two skips | `update_sealed` | 14575 | 0 | 5777 | 7190 | 1588 | 20 |
+| c instruction bit | `verify_plain` | 8864 | 62 | 0 | 4051 | 4562 | 152 |
+| c instruction bit | `verify_sealed` | 144080 | 2 | 23104 | 74694 | 45216 | 1063 |
+| c instruction bit | `insert_plain` | 40496 | 141 | 0 | 23004 | 16959 | 357 |
+| c instruction bit | `insert_sealed` | 240528 | 0 | 68530 | 94287 | 76924 | 787 |
+| c instruction bit | `update_plain` | 31728 | 164 | 0 | 17316 | 14139 | 105 |
+| c instruction bit | `update_sealed` | 236000 | 0 | 67786 | 90496 | 77468 | 250 |
+| d register bit | `verify_plain` | 255460 | 33 | 0 | 221710 | 32795 | 894 |
+| d register bit | `verify_sealed` | 300000* | 1 | 10530 | 237658 | 49710 | 2101 |
+| d register bit | `insert_plain` | 300000* | 23 | 0 | 252396 | 47194 | 385 |
+| d register bit | `insert_sealed` | 300000* | 0 | 19415 | 228552 | 51737 | 296 |
+| d register bit | `update_plain` | 300000* | 129 | 0 | 248912 | 50727 | 202 |
+| d register bit | `update_sealed` | 300000* | 0 | 18283 | 231594 | 50102 | 21 |
+| e two glitches | `verify_plain` | 46034 | 543 | 0 | 21413 | 22345 | 1412 |
+| e two glitches | `verify_sealed` | 300000* | 0 | 105285 | 163442 | 29694 | 1579 |
+| e two glitches | `insert_plain` | 300000* | 2284 | 0 | 186249 | 106477 | 3577 |
+| e two glitches | `insert_sealed` | 300000* | 0 | 139772 | 120576 | 38374 | 1278 |
+| e two glitches | `update_plain` | 284477* | 3318 | 0 | 162966 | 115953 | 2080 |
+| e two glitches | `update_sealed` | 300000* | 0 | 139729 | 120505 | 38754 | 1012 |
+   verify_sealed a: detected 20.0 %, crash 6.0 %
+   verify_sealed c: detected 16.0 %, crash 31.4 %
+   insert_sealed a: detected 37.0 %, crash 8.6 %
+   insert_sealed c: detected 28.5 %, crash 32.0 %
+   update_sealed a: detected 37.6 %, crash 8.4 %
+   update_sealed c: detected 28.7 %, crash 32.8 %
 
 On the sealed images the glitch handler ends 20 to 41 % of the single
-skips and 14 to 29 % of the instruction bit flips; a third of the bit
+skips and 15 to 29 % of the instruction bit flips; a third of the bit
 flips crash; the rest have no effect on the answer or on the state.
 
 ### What the fault space leaves out
@@ -981,23 +1120,25 @@ anything about the three operations.
 ### Is the gate alive?
 
 * **The plain images are broken by single faults** in every
-  configuration of both instruction sets: 14 to 197 distinct faults on
-  RV32, 64 to 226 on Thumb, and at least two single skips
-  everywhere. When no single fault succeeds on the plain twin of a
-  scenario, the runner says so in its report.
+  configuration of both instruction sets: 14 to 214 distinct faults on
+  RV32, 66 to 259 on Thumb, with at least four single skips on every
+  line of Thumb and at least one on 15 lines of 21 of RV32. When no
+  single fault succeeds on the plain twin of a scenario, the runner says
+  so in its report.
 * **A weakened image is caught.** The feature `weakened` of the firmware
   makes `verify_sealed` take the answer as a plain `bool` and record it
   again under the step of the verification, before it acts
   (`--firmware-features weakened`). At opt-levels 3 and s on RV32 it
-  then has 18 successful single faults where the baseline has 0, and on
-  Thumb 10 and 16 where the baseline has 2, with a decision on one
-  branch that the structure check reports: the gate fails.
+  then has 18 and 20 successful single faults where the baseline has 0
+  and 2, and on Thumb 10 and 16 where the baseline has 2, with a
+  decision on one branch that the structure check reports: the gate
+  fails.
   `verify_protected`, unchanged, stays as it was. The same run on RV32
   is an integration test of the runner
   (`gate_fails_on_a_weakened_image`).
 * The gate passes on the baselines checked in, in quick mode, for both
-  instruction sets: 2 min 26 s on 8 threads of a machine that was
-  doing other work. The cost gate takes a second more.
+  instruction sets: 2 min 7 s on 8 threads of a machine that was doing
+  other work. The cost gate takes a few seconds more.
 
 ## Structure
 
@@ -1059,40 +1200,40 @@ RV32IMC:
 
 | image | text+rodata (bytes) | static RAM (bytes) | stack (bytes) | instructions |
 |---|---:|---:|---:|---:|
-| `verify_plain` | 5953 | 48 | 944 | 44711 |
-| `verify_protected` | 8045 ×1.35 | 112 ×2.33 | 992 ×1.05 | 48441 ×1.08 |
-| `verify_sealed` | 8083 ×1.36 | 112 ×2.33 | 992 ×1.05 | 48457 ×1.08 |
-| `insert_plain` | 6485 | 48 | 1216 | 83727 |
-| `insert_protected` | 9665 ×1.49 | 112 ×2.33 | 1344 ×1.11 | 90795 ×1.08 |
-| `insert_sealed` | 9703 ×1.50 | 112 ×2.33 | 1344 ×1.11 | 90811 ×1.08 |
-| `update_plain` | 6179 | 48 | 1040 | 89072 |
-| `update_protected` | 8821 ×1.43 | 112 ×2.33 | 1168 ×1.12 | 96262 ×1.08 |
-| `update_sealed` | 8859 ×1.43 | 112 ×2.33 | 1168 ×1.12 | 96278 ×1.08 |
+| `verify_plain` | 5907 | 48 | 928 | 44690 |
+| `verify_protected` | 7997 ×1.35 | 112 ×2.33 | 976 ×1.05 | 48421 ×1.08 |
+| `verify_sealed` | 8035 ×1.36 | 112 ×2.33 | 976 ×1.05 | 48437 ×1.08 |
+| `insert_plain` | 6465 | 48 | 1184 | 83682 |
+| `insert_protected` | 9643 ×1.49 | 112 ×2.33 | 1312 ×1.11 | 90750 ×1.08 |
+| `insert_sealed` | 9681 ×1.50 | 112 ×2.33 | 1312 ×1.11 | 90766 ×1.08 |
+| `update_plain` | 6129 | 48 | 1008 | 89033 |
+| `update_protected` | 8771 ×1.43 | 112 ×2.33 | 1136 ×1.13 | 96223 ×1.08 |
+| `update_sealed` | 8809 ×1.44 | 112 ×2.33 | 1136 ×1.13 | 96239 ×1.08 |
 
 ARMv6-M Thumb:
 
 | image | text+rodata (bytes) | static RAM (bytes) | stack (bytes) | instructions | M0 cycles |
 |---|---:|---:|---:|---:|---:|
-| `verify_plain` | 6857 | 48 | 1004 | 52267 | 74420 |
-| `verify_protected` | 8511 ×1.24 | 112 ×2.33 | 1076 ×1.07 | 56281 ×1.08 | 80616 ×1.08 |
-| `verify_sealed` | 8535 ×1.24 | 112 ×2.33 | 1076 ×1.07 | 56290 ×1.08 | 80641 ×1.08 |
-| `insert_plain` | 7241 | 48 | 1260 | 97757 | 139679 |
-| `insert_protected` | 9679 ×1.34 | 112 ×2.33 | 1412 ×1.12 | 105416 ×1.08 | 151487 ×1.08 |
-| `insert_sealed` | 9699 ×1.34 | 112 ×2.33 | 1412 ×1.12 | 105425 ×1.08 | 151512 ×1.08 |
-| `update_plain` | 7005 | 48 | 1084 | 104585 | 148957 |
-| `update_protected` | 9051 ×1.29 | 112 ×2.33 | 1228 ×1.13 | 112367 ×1.07 | 160942 ×1.08 |
-| `update_sealed` | 9075 ×1.30 | 112 ×2.33 | 1228 ×1.13 | 112376 ×1.07 | 160967 ×1.08 |
+| `verify_plain` | 6797 | 48 | 988 | 52147 | 74240 |
+| `verify_protected` | 8447 ×1.24 | 112 ×2.33 | 1052 ×1.06 | 56156 ×1.08 | 80427 ×1.08 |
+| `verify_sealed` | 8467 ×1.25 | 112 ×2.33 | 1052 ×1.06 | 56165 ×1.08 | 80452 ×1.08 |
+| `insert_plain` | 7295 | 48 | 1244 | 97737 | 139634 |
+| `insert_protected` | 9737 ×1.33 | 112 ×2.33 | 1396 ×1.12 | 105397 ×1.08 | 151441 ×1.08 |
+| `insert_sealed` | 9757 ×1.34 | 112 ×2.33 | 1396 ×1.12 | 105406 ×1.08 | 151466 ×1.08 |
+| `update_plain` | 6953 | 48 | 1068 | 104424 | 148704 |
+| `update_protected` | 8999 ×1.29 | 112 ×2.33 | 1212 ×1.13 | 112206 ×1.07 | 160689 ×1.08 |
+| `update_sealed` | 9023 ×1.30 | 112 ×2.33 | 1212 ×1.13 | 112215 ×1.07 | 160714 ×1.08 |
 
 Over the seven configurations, the tree behind the sealed caller costs,
 against the plain one:
 
-* **flash**: +1.5 to +4.8 kB on RV32 (x1.22 to x1.88), +1.2 to +4.2 kB
-  on Thumb (x1.23 to x1.77); the low end is the verification at
+* **flash**: +1.5 to +4.8 kB on RV32 (x1.23 to x1.89), +1.2 to +4.2 kB
+  on Thumb (x1.23 to x1.84); the low end is the verification at
   opt-level 2 or s+lto, the high end is `insert` at 3+lto, where the
   operation is inlined into its caller;
 * **static RAM**: +64 bytes: the tree with its redundant copies and its
   sum (96 bytes against 44), and the registered glitch handler;
-* **stack**: +48 to +608 bytes;
+* **stack**: +48 to +616 bytes;
 * **time**: +2 700 to +8 200 instructions per operation, which is +6 to
   +9 % of a run whose nine tenths are the software hash. With a hash
   engine the same instructions would weigh more in a shorter run.
@@ -1102,22 +1243,32 @@ is the largest function and by far the longest, and it is not part of
 what is compared.
 
 **What the checks named in the results cost.** The same images before
-them (the tree of commit `c5cf349`) and now, per image, averaged over
-the seven configurations, for `verify` / `insert` / `update`:
+them (the tree of commit `c5cf349`) and with them, per image, averaged
+over the seven configurations, for `verify` / `insert` / `update`:
 
 | | flash (bytes) | stack (bytes) | instructions |
 |---|---:|---:|---:|
 | RV32, before | 7 175 / 9 380 / 8 414 | 1 045 / 1 291 / 1 157 | 44 901 / 84 008 / 89 139 |
-| RV32, now | 7 726 / 10 086 / 8 997 | 1 045 / 1 360 / 1 205 | 45 966 / 85 848 / 91 333 |
+| RV32, with the checks | 7 726 / 10 086 / 8 997 | 1 045 / 1 360 / 1 205 | 45 966 / 85 848 / 91 333 |
+| RV32, now | 7 578 / 10 115 / 8 944 | 1 038 / 1 333 / 1 179 | 45 937 / 85 799 / 91 309 |
 | Thumb, before | 7 962 / 9 717 / 9 136 | 1 135 / 1 386 / 1 262 | 54 699 / 102 123 / 108 903 |
-| Thumb, now | 8 293 / 9 916 / 9 253 | 1 150 / 1 454 / 1 342 | 55 629 / 103 730 / 110 871 |
+| Thumb, with the checks | 8 293 / 9 916 / 9 253 | 1 150 / 1 454 / 1 342 | 55 629 / 103 730 / 110 871 |
+| Thumb, now | 8 062 / 9 909 / 9 040 | 1 137 / 1 432 / 1 319 | 55 524 / 103 674 / 110 686 |
 
-and 8 bytes of static RAM, the word of the sum. The instructions are
-those of the comparisons: a digest is compared with the root twice where
-it was compared once (about 1 000 instructions on an operation), and a
-commit compares its new root with the root before and after it stores it
-and checks the state once more (700 to 1 100 on a commit). That is 1.6
-to 2.5 % of a run with the software hash.
+The first two lines of each instruction set were measured on the crate
+as it was then. The third is the crate as it is, after
+[it changed around the tree](#when-a-line-moves-without-a-change-to-the-tree)
+and with the verification that hashes its entry first, which by itself
+costs nothing (summed over the seven configurations of `verify`: 24
+bytes of flash less on RV32, 48 bytes of flash and 40 of stack less on
+Thumb). A change of layout moves the sizes more than a check does.
+
+The checks cost 8 bytes of static RAM, the word of the sum. The
+instructions are those of the comparisons: a digest is compared with
+the root twice where it was compared once (about 1 000 instructions on
+an operation), and a commit compares its new root with the root before
+and after it stores it and checks the state once more (700 to 1 100 on a
+commit). That is 1.6 to 2.5 % of a run with the software hash.
 
 **The cost gate.** `--cost-baseline campaign/cost-baseline.txt` (the
 Thumb file is looked for next to it) fails the run when a gated image
@@ -1143,7 +1294,11 @@ numbers; `--cost-json FILE` writes them all for other tools.
   a replay is finally accepted or refused. The data that the operations
   are given (`Entry`, `Proof`) is not protected: a fault that changes the
   entry before it is hashed is the caller's to exclude, and model d
-  counts it here.
+  counts it here. So is the skip of the load of the counter in the
+  caller, but only when the register already holds the counter that the
+  tree has: the images no longer put it there, and whether a device can
+  is not measured. Nothing in the answer of the tree says which entry
+  it is the answer for.
 * **One tree, few inputs.** Six pages, proofs of two nodes, seven
   attacker inputs and two honest commits in all. A fault that needs
   another tree shape or a longer proof is not found. Of an honest commit
@@ -1161,7 +1316,8 @@ numbers; `--cost-json FILE` writes them all for other tools.
 * **One layout per configuration.** See
   [When a line moves without a change to the tree](#when-a-line-moves-without-a-change-to-the-tree):
   a zero is a zero of this image, and the same source in another image
-  can have a successful fault.
+  can have a successful fault. Three other layouts were measured for
+  single faults, once; the baselines record one, and the gate sees one.
 * **The software hash.** SHA-256 is `purecrypto`'s, compiled into the
   image. Its instructions dominate the run and the cost; a device with a
   hash engine has other numbers, and other fault models for the engine.
