@@ -196,6 +196,7 @@ use glitchshield::consts::{ENUM_3, ENUM_4, ENUM_5, ENUM_6, ENUM_7};
 use glitchshield::{FlowSig, GsBool, Sealed, SecU32, ct, gs_if};
 
 use crate::PAGE_SIZE;
+use crate::bytes::copy_bytes;
 use crate::cpu::{Width, instruction_size};
 use crate::merkle::{MerkleTree, STEP_INSERT, STEP_UPDATE, STEP_VERIFY};
 use crate::platform::{AES_BLOCK_SIZE, Platform};
@@ -612,9 +613,7 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
             .and_then(|slot| slot.data.get(offset..end))
             .ok_or(PagerError::Inconsistent)?;
         let mut word = [0; 4];
-        word.iter_mut()
-            .zip(bytes)
-            .for_each(|(to, from)| *to = *from);
+        copy_bytes(&mut word, bytes);
         Ok(u32::from_le_bytes(word))
     }
 
@@ -646,11 +645,7 @@ impl<const CODE: usize, const STACK: usize, const DATA: usize> Pager<CODE, STACK
         let bytes = slot
             .and_then(|slot| slot.data.get_mut(offset..end))
             .ok_or(PagerError::Inconsistent)?;
-        let value = value.to_le_bytes();
-        bytes
-            .iter_mut()
-            .zip(value)
-            .for_each(|(to, from)| *to = from);
+        copy_bytes(bytes, &value.to_le_bytes());
         Ok(())
     }
 
@@ -1314,7 +1309,7 @@ const fn span(start: usize, count: usize) -> Range<usize> {
 fn copy(to: Option<&mut [u8]>, from: Option<&[u8]>) -> Result<(), PagerError> {
     match (to, from) {
         (Some(to), Some(from)) if to.len() == from.len() => {
-            to.copy_from_slice(from);
+            copy_bytes(to, from);
             Ok(())
         }
         _ => Err(PagerError::Inconsistent),
@@ -1326,9 +1321,7 @@ fn copy(to: Option<&mut [u8]>, from: Option<&[u8]>) -> Result<(), PagerError> {
 /// the page has.
 fn page_iv(entry: Entry) -> [u8; AES_BLOCK_SIZE] {
     let mut iv = [0; AES_BLOCK_SIZE];
-    iv.iter_mut()
-        .zip(entry.to_bytes())
-        .for_each(|(to, from)| *to = from);
+    copy_bytes(&mut iv, &entry.to_bytes());
     iv
 }
 

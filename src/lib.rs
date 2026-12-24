@@ -8,6 +8,7 @@
 #[cfg(test)]
 extern crate std;
 
+mod bytes;
 pub mod cpu;
 pub mod ecall;
 pub mod flat;

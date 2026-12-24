@@ -153,6 +153,7 @@
 
 use glitchshield::{FlowSig, GsBool, SecU32, SecUsize, gs_if};
 
+use crate::bytes::copy_bytes;
 use crate::cpu::{Bus, Cpu, Trap, Width, instruction_size};
 use crate::ecall::{self, Machine, Syscall};
 use crate::halt::{Halt, Verdict};
@@ -260,7 +261,7 @@ impl<B: AsRef<[u8]>> Mapped<B> {
                 // Not reached: the access is inside the section.
                 return GsBool::FALSE;
             };
-            copy(out, from);
+            copy_bytes(out, from);
         });
         inside
     }
@@ -280,7 +281,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> Mapped<B> {
                 // Not reached: the access is inside the section.
                 return GsBool::FALSE;
             };
-            copy(to, bytes);
+            copy_bytes(to, bytes);
         });
         inside
     }
@@ -294,14 +295,6 @@ fn range(bytes: &[u8], start: usize, len: usize) -> Option<&[u8]> {
 /// The `len` bytes of `bytes` from `start` on, if they are there.
 fn range_mut(bytes: &mut [u8], start: usize, len: usize) -> Option<&mut [u8]> {
     bytes.get_mut(start..start.checked_add(len)?)
-}
-
-/// Copies `from` to `to`, which are of the same length. A difference in
-/// length would copy the shorter of the two, not panic.
-fn copy(to: &mut [u8], from: &[u8]) {
-    for (to, from) in to.iter_mut().zip(from) {
-        *to = *from;
-    }
 }
 
 /// The mapper: the four sections, and the two ways into them.
@@ -647,7 +640,7 @@ impl Machine for Flat<'_> {
                 // Not reached: the bytes fit, and the text has them.
                 return;
             };
-            copy(to, from);
+            copy_bytes(to, from);
             self.printed = self.printed.wrapping_add(count);
         });
     }

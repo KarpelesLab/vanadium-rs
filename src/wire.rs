@@ -94,6 +94,7 @@
 //! Such a proof parses, and the builders here write `R` for that node.
 
 use crate::PAGE_SIZE;
+use crate::bytes::copy_bytes;
 use crate::platform::SHA256_SIZE;
 use crate::proof::{Entry, MAX_PROOF_SIZE};
 
@@ -258,11 +259,8 @@ impl<'a> Writer<'a> {
     fn put(&mut self, bytes: &[u8]) -> Result<(), WireError> {
         let end = self.len.checked_add(bytes.len()).ok_or(WireError::Buffer)?;
         let to = self.buf.get_mut(self.len..end).ok_or(WireError::Buffer)?;
-        // `to` and `bytes` have the same length. A loop, not
-        // `copy_from_slice`, which has a panic for the other case.
-        for (to, from) in to.iter_mut().zip(bytes) {
-            *to = *from;
-        }
+        // `to` and `bytes` have the same length.
+        copy_bytes(to, bytes);
         self.len = end;
         Ok(())
     }
