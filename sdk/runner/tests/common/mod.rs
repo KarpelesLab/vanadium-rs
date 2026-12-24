@@ -135,10 +135,10 @@ pub fn image(guest: &str) -> Image<'static> {
 /// The package of an image, with the options that `vanadium-host` has
 /// when it is given none.
 pub fn package_of(image: &Image<'_>) -> Package {
-    let spec = image
-        .app_spec(&Options::default())
+    let layout = image
+        .layout(&Options::default())
         .expect("the image is an application");
-    Package::build(&spec).expect("the application is packaged")
+    Package::build(&layout.spec()).expect("the application is packaged")
 }
 
 /// A message of `len` bytes that does not repeat with a page or a block.

@@ -193,3 +193,252 @@ pub fn set_u32(file: &mut [u8], at: usize, value: u32) {
 pub fn get_u32(file: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(file[at..at + 4].try_into().unwrap())
 }
+
+/// `p_type` of the stack flags that the GNU linker writes: not loaded.
+pub const PT_GNU_STACK: u32 = 0x6474_e551;
+
+/// A loadable segment, as a test writes it: where it is loaded, its
+/// bytes in the file, its size in memory and its flags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub addr: u32,
+    pub bytes: Vec<u8>,
+    pub mem_size: u32,
+    pub flags: u32,
+}
+
+impl Loaded {
+    /// A segment of code: all of it in the file.
+    pub fn code(addr: u32, bytes: Vec<u8>) -> Self {
+        let mem_size = bytes.len() as u32;
+        Self {
+            addr,
+            bytes,
+            mem_size,
+            flags: PF_R | PF_X,
+        }
+    }
+
+    /// A segment of data: `bytes` in the file, and zeroed memory up to
+    /// `mem_size`.
+    pub fn data(addr: u32, bytes: Vec<u8>, mem_size: u32) -> Self {
+        Self {
+            addr,
+            bytes,
+            mem_size,
+            flags: PF_R | PF_W,
+        }
+    }
+}
+
+/// The file that loads `segments`, in this order, with the two program
+/// headers that are not loaded and that the file of a C guest has: the
+/// attributes first, the stack flags last. The bytes of the segments
+/// follow each other from [`BODY`] on, whatever their addresses.
+pub fn file_of(entry: u32, segments: &[Loaded]) -> Vec<u8> {
+    let mut headers = vec![ProgramHeader {
+        kind: PT_RISCV_ATTRIBUTES,
+        offset: 0x80,
+        addr: 0,
+        file_size: 0x36,
+        mem_size: 0,
+        flags: PF_R,
+    }];
+    let mut body = Vec::new();
+    for segment in segments {
+        headers.push(ProgramHeader {
+            kind: PT_LOAD,
+            offset: BODY + body.len() as u32,
+            addr: segment.addr,
+            file_size: segment.bytes.len() as u32,
+            mem_size: segment.mem_size,
+            flags: segment.flags,
+        });
+        body.extend(&segment.bytes);
+    }
+    headers.push(ProgramHeader {
+        kind: PT_GNU_STACK,
+        offset: 0,
+        addr: 0,
+        file_size: 0,
+        mem_size: 0,
+        flags: PF_R | PF_W,
+    });
+    file(entry, &headers, &body)
+}
+
+/// RV32I instructions, encoded from the tables of the specification:
+/// what the guests of the tests are written with.
+pub mod asm {
+    /// The registers that the guests use.
+    pub const ZERO: u32 = 0;
+    pub const T0: u32 = 5;
+    pub const S0: u32 = 8;
+    pub const A0: u32 = 10;
+    pub const A1: u32 = 11;
+    pub const A2: u32 = 12;
+    pub const A3: u32 = 13;
+    pub const A4: u32 = 14;
+    pub const A5: u32 = 15;
+    pub const A6: u32 = 16;
+
+    /// The number of the system call that exits, and of the one that
+    /// sends.
+    pub const CALL_EXIT: i32 = 2;
+    pub const CALL_SEND: i32 = 20;
+
+    pub const ECALL: u32 = 0x0000_0073;
+
+    /// An instruction of the I format. The immediate is 12 bits, signed.
+    fn i(imm: i32, rs1: u32, funct3: u32, rd: u32, opcode: u32) -> u32 {
+        assert!((-2048..2048).contains(&imm), "{imm}");
+        (imm as u32 & 0xfff) << 20 | rs1 << 15 | funct3 << 12 | rd << 7 | opcode
+    }
+
+    /// An instruction of the S format.
+    fn s(imm: i32, rs2: u32, rs1: u32, funct3: u32) -> u32 {
+        assert!((-2048..2048).contains(&imm), "{imm}");
+        let imm = imm as u32 & 0xfff;
+        (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | funct3 << 12 | (imm & 0x1f) << 7 | 0x23
+    }
+
+    pub fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+        i(imm, rs1, 0, rd, 0x13)
+    }
+
+    pub fn li(rd: u32, imm: i32) -> u32 {
+        addi(rd, ZERO, imm)
+    }
+
+    pub fn lw(rd: u32, rs1: u32, imm: i32) -> u32 {
+        i(imm, rs1, 2, rd, 0x03)
+    }
+
+    pub fn lbu(rd: u32, rs1: u32, imm: i32) -> u32 {
+        i(imm, rs1, 4, rd, 0x03)
+    }
+
+    pub fn sw(rs2: u32, rs1: u32, imm: i32) -> u32 {
+        s(imm, rs2, rs1, 2)
+    }
+
+    pub fn sb(rs2: u32, rs1: u32, imm: i32) -> u32 {
+        s(imm, rs2, rs1, 0)
+    }
+
+    pub fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
+        rs2 << 20 | rs1 << 15 | rd << 7 | 0x33
+    }
+
+    /// The two instructions that load `value` in `rd`: `lui`, then
+    /// `addi`.
+    pub fn la(rd: u32, value: u32) -> [u32; 2] {
+        let high = value.wrapping_add(0x800) >> 12;
+        let low = value.wrapping_sub(high << 12) as i32;
+        [high << 12 | rd << 7 | 0x37, addi(rd, rd, low)]
+    }
+}
+
+/// A guest that is not laid out in pages, as the default script of a
+/// linker lays out a guest of upstream's C SDK: its code and its data
+/// start and end inside pages, and its data is larger in memory than in
+/// the file.
+///
+/// It is written for paged memory. It reads the bytes around its data
+/// segment in the pages of that segment, which have to be zero, adds
+/// them to the first word of its data, stores the sum in its zeroed
+/// memory and a byte of it on each side of the segment, sends eight
+/// bytes that end with the sum, and exits with [`EXIT_CODE`](Self::EXIT_CODE).
+pub struct PageGuest;
+
+impl PageGuest {
+    /// Where the code is loaded: 0xb6 bytes into its first page, so that
+    /// the instruction at 0x100fe is in two pages.
+    pub const CODE_ADDR: u32 = 0x0001_00b6;
+    /// The first instruction: the code starts with a word that is not
+    /// one.
+    pub const ENTRY: u32 = Self::CODE_ADDR + 4;
+    /// Where the data is loaded: 0xe0 bytes into the page at 0x11100.
+    pub const DATA_ADDR: u32 = 0x0001_11e0;
+    /// The bytes of the data in the file: they end at 0x11210, in a
+    /// second page.
+    pub const DATA_FILE_SIZE: u32 = 0x30;
+    /// The size of the data in memory: it ends at 0x11414, in a fourth
+    /// page.
+    pub const DATA_MEM_SIZE: u32 = 0x234;
+    /// The pages of the code, and those of the data: where each section
+    /// has to start and to end.
+    pub const CODE_PAGES: (u32, u32) = (0x0001_0000, 0x0001_0200);
+    pub const DATA_PAGES: (u32, u32) = (0x0001_1100, 0x0001_1500);
+    /// Where the initialized data ends: after the second page of the
+    /// data.
+    pub const BSS: u32 = 0x0001_1300;
+    /// What the guest exits with: twice the first byte of its data, read
+    /// back from the two bytes that it stored around its segment.
+    pub const EXIT_CODE: u32 = 84;
+    /// What the guest sends: the last word of its data in the file, then
+    /// the first one, which is the sum when the bytes that had to be
+    /// zero were.
+    pub const SENT: [u8; 8] = [0x06, 0x0b, 0x10, 0x15, 0x2a, 0x2f, 0x34, 0x39];
+
+    /// The code: a word of zeros, then the program.
+    pub fn code() -> Vec<u8> {
+        use asm::*;
+        // From the address of the data: the byte before the segment,
+        // the first word after the bytes of the file, the last word of
+        // the segment, and the last byte of its last page.
+        let (before, zeroed, last, after) = (-1, 0x30, 0x230, 0x31f);
+        let [high, low] = la(S0, Self::DATA_ADDR);
+        let program = [
+            high,
+            low,
+            lw(A2, S0, 0),
+            lbu(A3, S0, before),
+            lw(A4, S0, zeroed),
+            lw(A5, S0, last),
+            lbu(A6, S0, after),
+            add(A2, A2, A3),
+            add(A2, A2, A4),
+            add(A2, A2, A5),
+            add(A2, A2, A6),
+            sw(A2, S0, zeroed),
+            sw(A2, S0, last),
+            sb(A2, S0, before),
+            sb(A2, S0, after),
+            // Send the eight bytes that end with the word stored after
+            // the bytes of the file.
+            addi(A0, S0, zeroed - 4),
+            li(A1, 8),
+            li(T0, CALL_SEND),
+            ECALL,
+            lbu(A0, S0, after),
+            lbu(A1, S0, before),
+            add(A0, A0, A1),
+            li(T0, CALL_EXIT),
+            ECALL,
+        ];
+        let mut code = vec![0; 4];
+        code.extend(program.iter().flat_map(|word| word.to_le_bytes()));
+        code
+    }
+
+    /// The bytes of the data in the file.
+    pub fn data() -> Vec<u8> {
+        (0..Self::DATA_FILE_SIZE)
+            .map(|i| (i * 5 + 42) as u8)
+            .collect()
+    }
+
+    /// The two segments.
+    pub fn segments() -> [Loaded; 2] {
+        [
+            Loaded::code(Self::CODE_ADDR, Self::code()),
+            Loaded::data(Self::DATA_ADDR, Self::data(), Self::DATA_MEM_SIZE),
+        ]
+    }
+
+    /// The file.
+    pub fn file() -> Vec<u8> {
+        file_of(Self::ENTRY, &Self::segments())
+    }
+}

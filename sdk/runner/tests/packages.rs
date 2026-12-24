@@ -463,13 +463,14 @@ fn a_cut_file_is_the_same_application_or_none() {
         let file = elf_of(Build::Default, guest);
         let options = Options::default();
         let whole = Image::parse(file).unwrap();
-        let spec = whole.app_spec(&options).unwrap();
+        let layout = whole.layout(&options).unwrap();
 
         let mut accepted = 0;
         for len in 0..file.len() {
             match Image::parse(&file[..len]) {
                 Ok(image) => {
-                    assert_eq!(image.app_spec(&options), Ok(spec), "{guest}: {len} bytes");
+                    let cut = image.layout(&options);
+                    assert_eq!(cut.as_ref(), Ok(&layout), "{guest}: {len} bytes");
                     accepted += 1;
                 }
                 Err(error) => assert!(

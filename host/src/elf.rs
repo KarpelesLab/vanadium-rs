@@ -4,16 +4,17 @@
 
 //! From the ELF file of a guest to the specification of an application.
 //!
-//! Two steps, each with its own refusals:
+//! Three steps, each with its own refusals:
 //!
 //! 1. [`Image::parse`] reads the file: a 32-bit, little-endian RISC-V
 //!    executable, of which it takes the entry point and the loadable
 //!    segments. Sections, symbols and relocations are not read.
-//! 2. [`Image::app_spec`] makes of the image the [`AppSpec`] that
-//!    [`Package::build`] takes: which segment is the code, which is the
-//!    data, and what the file does not say, from [`Options`].
+//! 2. [`Image::layout`] lays the image out in the pages of a device:
+//!    which segment is the code, which is the data, the pages of each,
+//!    and what the file does not say, from [`Options`].
+//! 3. [`Layout::spec`] is the [`AppSpec`] that [`Package::build`] takes.
 //!
-//! [`package`] does both, and builds the package.
+//! [`package`] does all three, and builds the package.
 //!
 //! ```
 //! use vanadium_rs_host::elf::{Image, Options, PF_R, PF_W, PF_X, Segment};
@@ -38,7 +39,8 @@
 //!         },
 //!     ],
 //! };
-//! let spec = image.app_spec(&Options::default())?;
+//! let layout = image.layout(&Options::default())?;
+//! let spec = layout.spec();
 //! assert_eq!((spec.data.len(), spec.heap_size), (256, 512));
 //! assert_eq!((spec.stack_start, spec.stack_end), (0x7fff_0000, 0x8000_0000));
 //!
@@ -50,34 +52,106 @@
 //!
 //! # What is asked of the file
 //!
-//! An application is what the linker script of the guest SDK,
-//! `sdk/vanadium.ld`, makes:
-//!
 //! | Segment | Flags | What it becomes |
 //! |---|---|---|
-//! | code, one | `R X` | the code section: whole pages, all of them in the file |
-//! | data, at most one, above the code | `R W` | the data section: its bytes in the file are the initialized data, whole pages; the rest of its size in memory, whole pages too, is zeroed memory |
+//! | code, one | `R X` | the code section. All its bytes are in the file |
+//! | data, at most one, above the code | `R W` | the data section. Its bytes in the file are the initialized data, and the rest of its size in memory is zeroed memory |
 //!
-//! Nothing is padded and nothing is moved. The pages of the package are
-//! the bytes of the file, and the hash of the application is that of its
-//! two segments where the file puts them. A file that asks for anything
-//! else is refused with an [`ImageError`] that says what: a device has
-//! three sections and no way to map a fourth.
+//! A file that asks for anything else is refused with an [`ImageError`]
+//! that says what: a device has three sections and no way to map a
+//! fourth.
 //!
-//! The zeroed memory of the file is what upstream's packaging calls the
-//! heap ([`AppSpec::heap_size`]): the pages that the device creates on
-//! first touch, after the initialized data.
+//! # Pages
+//!
+//! A device holds guest memory in pages of 256 bytes, and a page is of
+//! one section as a whole: all of it is read-only, or all of it can be
+//! written. A package is made of whole pages. A segment starts and ends
+//! where its linker put it, so an image is laid out as follows:
+//!
+//! * a section is the pages in which its segment has a byte, from the
+//!   page of its first byte to the page of its last;
+//! * a byte of these pages is the byte of the file when the file has one
+//!   for its address, and zero otherwise: before the segment in its
+//!   first page, after it in its last, and in the memory that the
+//!   segment has and the file does not;
+//! * the pages of the data in which the file has a byte are the
+//!   initialized data, which the package holds; the pages after them are
+//!   zeroed memory, which the device creates on first touch
+//!   ([`AppSpec::heap_size`], what upstream's packaging calls the heap);
+//! * the code and the data share no page. A file in which they do is
+//!   refused ([`ImageError::SharedPage`]): the page would be read-only,
+//!   and the guest stopped at its first store to its own data, or
+//!   writable, and the code in it no longer what was signed.
+//!
+//! Nothing is moved: a byte of the file is at the address that the file
+//! gives it, and the hash of the application is over these pages. No
+//! page is added either: an address is in a section because its page
+//! holds a byte of a segment, or because [`Options`] asked for a heap or
+//! a stack there. What a guest gets that its file does not ask for is
+//! the zeros around a segment in its first and its last page, which it
+//! can read, and write where they are data.
+//!
+//! The linker script of the guest SDK, `sdk/vanadium.ld`, lays a guest
+//! out in whole pages: the pages of its package are then the bytes of
+//! its file, and nothing is added. A guest of upstream's C SDK, linked
+//! with the default script of its linker, is not laid out so:
+//!
+//! ```
+//! use vanadium_rs_host::elf::{Image, Options, PF_R, PF_W, PF_X, Segment};
+//!
+//! // 0x1e0 bytes of code, and four bytes of zeroed memory at the same
+//! // offset in a page further up.
+//! let image = Image {
+//!     entry: 0x0001_0144,
+//!     segments: vec![
+//!         Segment {
+//!             addr: 0x0001_0000,
+//!             flags: PF_R | PF_X,
+//!             data: &[0x13; 0x1e0],
+//!             mem_size: 0x1e0,
+//!         },
+//!         Segment {
+//!             addr: 0x0001_11e0,
+//!             flags: PF_R | PF_W,
+//!             data: &[],
+//!             mem_size: 4,
+//!         },
+//!     ],
+//! };
+//! let layout = image.layout(&Options::default())?;
+//! // Two pages of code: the bytes of the file, then zeros.
+//! assert_eq!((layout.code_start, layout.code.len()), (0x0001_0000, 0x200));
+//! assert_eq!(layout.code[0x1e0..], [0; 0x20]);
+//! // One page of zeroed memory, which holds the four bytes.
+//! assert_eq!((layout.data_start, layout.heap_size), (0x0001_1100, 0x100));
+//! assert!(layout.data.is_empty());
+//! # Ok::<(), vanadium_rs_host::elf::ImageError>(())
+//! ```
 //!
 //! # Upstream
 //!
 //! Upstream has no tool from an ELF file to an application of its
-//! streaming VM: `vm/tests/streaming/test_stream.c` writes the
-//! specification of its one application by hand. Its
-//! `vm/tests/convertElf.py` turns the loadable segments of a file into a
-//! C table (`elfdefs.h`) for its flat test VM, one entry for each value
-//! of the flags, and refuses a second segment with the same flags. This
-//! module reads the same fields of the same headers, keeps that rule,
-//! and goes on to the specification.
+//! streaming VM. `vm/tests/streaming/test_stream.c` writes the
+//! specification of its one application by hand, and `hsm_sim_create`
+//! takes whole pages and refuses anything else. What upstream says of
+//! an ELF file is what its test VM loads on flat memory (`vm/tests/vm.c`,
+//! and `vm/tests/convertElf.py` for `vm/tests/vm_int.c`): a segment is
+//! its bytes in the file, then zeros up to its size in memory, at the
+//! address of its header, and there is one segment for each value of
+//! the flags.
+//!
+//! This module reads the same fields of the same headers and keeps that
+//! rule. The memory of a guest has the bytes that upstream's test VM
+//! gives it, at the same addresses, and each segment is rounded out to
+//! pages with zeros, because a package has nothing smaller than a page.
+//! The specification then goes to [`Package::build`], the port of
+//! `hsm_sim_create`: the package is the one that upstream's simulator
+//! builds from the same pages.
+//!
+//! Upstream's test VM also loads a segment of constants (`R`) and one of
+//! code that can be written (`R W X`), and segments in any order. A
+//! streaming application has no section for the first two, and they are
+//! refused here.
 
 use std::fmt;
 
@@ -273,7 +347,7 @@ impl<'a> Image<'a> {
     /// Each segment has at most as many bytes in the file as in memory,
     /// and ends at or below the last address. Nothing is said of where
     /// the segments are: they may overlap, and be in any order.
-    /// [`app_spec`](Self::app_spec) judges that.
+    /// [`layout`](Self::layout) judges that.
     pub fn parse(file: &'a [u8]) -> Result<Self, ElfError> {
         // A file of another kind is told from a short ELF file.
         if !file.starts_with(b"\x7fELF") {
@@ -359,13 +433,13 @@ impl<'a> Image<'a> {
         Ok(Self { entry, segments })
     }
 
-    /// The specification of the application that this image is, for
-    /// [`Package::build`], with what the file does not say taken from
-    /// `options`.
+    /// Lays the image out in the pages of a device, with what the file
+    /// does not say taken from `options`: the application that this
+    /// image is.
     ///
-    /// The code and the data of the specification are the bytes of the
-    /// file, borrowed: see the [module documentation](self) for what is
-    /// asked of the segments.
+    /// See the [module documentation](self) for what is asked of the
+    /// segments, and for how a segment that does not start or end at a
+    /// page becomes pages.
     ///
     /// # Errors
     ///
@@ -375,18 +449,32 @@ impl<'a> Image<'a> {
     ///
     /// # What `Ok` has established
     ///
-    /// * [`Package::build`] accepts the specification;
+    /// * [`Package::build`] accepts the [specification](Layout::spec);
     /// * a device accepts the manifest that it makes: the checks of
     ///   [`Pager::start`](vanadium_rs::pager::Pager::start) on the
     ///   sections pass;
     /// * the three sections are whole pages, none overlaps another, the
     ///   code is below the data, and no address wraps around;
-    /// * the entry point is the address of an instruction of the code.
+    /// * the code is the pages in which the code segment has a byte, and
+    ///   the data, before any heap of `options`, the pages in which the
+    ///   data segment has one;
+    /// * a byte of the code and of the initialized data is the byte that
+    ///   the file has for its address, and zero where the file has
+    ///   none;
+    /// * the entry point is the address of an instruction of the code
+    ///   segment.
     ///
     /// This is more than upstream's simulator asks of a specification,
     /// and more than a device asks of a manifest: neither looks at the
     /// entry point, nor at whether two sections overlap.
-    pub fn app_spec(&self, options: &Options<'a>) -> Result<AppSpec<'a>, ImageError> {
+    ///
+    /// # Memory
+    ///
+    /// The pages are copies of the bytes of the file: what is allocated
+    /// is the size of the two segments in the file, and less than four
+    /// pages more. Memory that the file does not have is never
+    /// allocated here, whatever size the headers give it.
+    pub fn layout<'o>(&self, options: &Options<'o>) -> Result<Layout<'o>, ImageError> {
         let mut code = None;
         let mut data = None;
         for segment in &self.segments {
@@ -408,7 +496,9 @@ impl<'a> Image<'a> {
             }
         }
 
-        // The code: whole pages, all of them in the file.
+        // The code: all of it in the file. Every page of the code is
+        // provisioned and hashed: a segment that is larger in memory
+        // would have a few bytes of a file ask for gigabytes of pages.
         let code = code.ok_or(ImageError::NoCode)?;
         let code_size = u32::try_from(code.data.len()).map_err(|_| ImageError::TooLarge)?;
         if code_size != code.mem_size {
@@ -417,18 +507,16 @@ impl<'a> Image<'a> {
         if code_size == 0 {
             return Err(ImageError::NoCode);
         }
-        if !code.addr.is_multiple_of(PAGE) {
-            return Err(ImageError::CodeStart);
-        }
-        if !code_size.is_multiple_of(PAGE) {
-            return Err(ImageError::CodeLength);
-        }
-        let code_end = code
+        // Where the segment ends, and where its last page does.
+        let code_segment_end = code
             .addr
             .checked_add(code_size)
             .ok_or(ImageError::TooLarge)?;
+        let code_start = page_of(code.addr);
+        let code_end = next_page(code_segment_end).ok_or(ImageError::TooLarge)?;
 
-        if !(code.addr..code_end).contains(&self.entry) {
+        // The entry point is in the segment, not in the zeros around it.
+        if !(code.addr..code_segment_end).contains(&self.entry) {
             return Err(ImageError::EntryOutsideCode);
         }
         // An instruction is 16 or 32 bits long, at an even address.
@@ -436,31 +524,45 @@ impl<'a> Image<'a> {
             return Err(ImageError::EntryOdd);
         }
 
-        // The data: the initialized pages of the file, then the zeroed
-        // memory, which is created by the device.
+        // The data: the pages in which the file has a byte, then the
+        // zeroed memory, which is created by the device.
         let (data_start, initialized, zeroed) = match data {
             Some(data) => {
                 let size = u32::try_from(data.data.len()).map_err(|_| ImageError::TooLarge)?;
-                let zeroed = data
-                    .mem_size
-                    .checked_sub(size)
-                    .ok_or(ImageError::SegmentSize)?;
-                if !data.addr.is_multiple_of(PAGE) {
-                    return Err(ImageError::DataStart);
+                if size > data.mem_size {
+                    return Err(ImageError::SegmentSize);
                 }
-                if !size.is_multiple_of(PAGE) {
-                    return Err(ImageError::DataLength);
-                }
-                if !zeroed.is_multiple_of(PAGE) {
-                    return Err(ImageError::ZeroedLength);
-                }
+                let file_end = data.addr.checked_add(size).ok_or(ImageError::TooLarge)?;
+                let memory_end = data
+                    .addr
+                    .checked_add(data.mem_size)
+                    .ok_or(ImageError::TooLarge)?;
                 if data.addr < code.addr {
                     return Err(ImageError::SegmentOrder);
                 }
-                if data.addr < code_end {
+                if data.addr < code_segment_end {
                     return Err(ImageError::SegmentOverlap);
                 }
-                (data.addr, data.data, zeroed)
+                let data_start = page_of(data.addr);
+                if data_start < code_end {
+                    return Err(ImageError::SharedPage);
+                }
+                // Where the pages of the bytes up to `end` end: bytes
+                // that are none are in no page.
+                let pages_end = |end: u32| {
+                    if end == data.addr {
+                        Some(data_start)
+                    } else {
+                        next_page(end)
+                    }
+                };
+                let initialized_end = pages_end(file_end).ok_or(ImageError::TooLarge)?;
+                let data_end = pages_end(memory_end).ok_or(ImageError::TooLarge)?;
+                // The file has no more bytes than the segment has memory.
+                let zeroed = data_end
+                    .checked_sub(initialized_end)
+                    .ok_or(ImageError::SegmentSize)?;
+                (data_start, pages(data.addr, data.data)?, zeroed)
             }
             None => {
                 if !options.data_start.is_multiple_of(PAGE) {
@@ -468,7 +570,7 @@ impl<'a> Image<'a> {
                 }
                 // As the linker script: after the code if the code goes
                 // that far.
-                (options.data_start.max(code_end), &[][..], 0)
+                (options.data_start.max(code_end), Vec::new(), 0)
             }
         };
         if !options.heap_size.is_multiple_of(PAGE) {
@@ -496,22 +598,112 @@ impl<'a> Image<'a> {
             return Err(ImageError::StackRange);
         }
         let apart = |start: u32, end: u32| stack_end <= start || end <= stack_start;
-        if !apart(code.addr, code_end) || !apart(data_start, data_end) {
+        if !apart(code_start, code_end) || !apart(data_start, data_end) {
             return Err(ImageError::StackOverlap);
         }
 
-        Ok(AppSpec {
+        Ok(Layout {
             name: options.name,
             version: options.version,
             entry_point: self.entry,
-            code_start: code.addr,
-            code: code.data,
+            code_start,
+            code: pages(code.addr, code.data)?,
             data_start,
             data: initialized,
             stack_start,
             stack_end,
             heap_size,
         })
+    }
+}
+
+/// The address of the page of `addr`.
+const fn page_of(addr: u32) -> u32 {
+    addr & !(PAGE - 1)
+}
+
+/// The address of the first page at or above `addr`: where a section
+/// that ends at `addr` ends. `None` above the last page, whose end is
+/// not an address.
+fn next_page(addr: u32) -> Option<u32> {
+    addr.checked_add(PAGE - 1).map(page_of)
+}
+
+/// The pages in which the bytes of a segment at `addr` are: zeros from
+/// the start of the first page, the bytes, and zeros to the end of the
+/// last page. No page for no byte.
+fn pages(addr: u32, bytes: &[u8]) -> Result<Vec<u8>, ImageError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Less than a page.
+    let before = (addr - page_of(addr)) as usize;
+    let size = before
+        .checked_add(bytes.len())
+        .and_then(|size| size.checked_next_multiple_of(PAGE_SIZE))
+        .ok_or(ImageError::TooLarge)?;
+    let mut pages = vec![0; size];
+    // In range: `size` is at least the two lengths together.
+    if let Some(segment) = pages.get_mut(before..before + bytes.len()) {
+        segment.copy_from_slice(bytes);
+    }
+    Ok(pages)
+}
+
+/// An application laid out in pages: what [`Image::layout`] makes of an
+/// image, and what [`Package::build`] is given, as
+/// [`spec`](Self::spec).
+///
+/// The fields are those of [`AppSpec`], which borrows them. The code and
+/// the initialized data are owned here: they are the bytes of the file
+/// where the file has them, and the zeros that complete their first and
+/// their last page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout<'a> {
+    /// Name of the application: [`Options::name`].
+    pub name: Option<&'a str>,
+    /// Version of the application: [`Options::version`].
+    pub version: Option<&'a str>,
+    /// Entry point: that of the file.
+    pub entry_point: u32,
+    /// Address of the code: the page of the first byte of the code
+    /// segment.
+    pub code_start: u32,
+    /// The code: every page in which the code segment has a byte.
+    pub code: Vec<u8>,
+    /// Address of the data section: the page of the first byte of the
+    /// data segment, or where [`Options::data_start`] puts the section
+    /// of a file without one.
+    pub data_start: u32,
+    /// The initialized data: every page in which the data segment has a
+    /// byte of the file.
+    pub data: Vec<u8>,
+    /// First address of the stack section: [`Options::stack_start`].
+    pub stack_start: u32,
+    /// First address after the stack section:
+    /// [`Options::stack_end`].
+    pub stack_end: u32,
+    /// The writeable memory after the initialized data: the pages of
+    /// the data segment that have no byte of the file, then
+    /// [`Options::heap_size`].
+    pub heap_size: u32,
+}
+
+impl Layout<'_> {
+    /// The specification of the application, for [`Package::build`].
+    pub fn spec(&self) -> AppSpec<'_> {
+        AppSpec {
+            name: self.name,
+            version: self.version,
+            entry_point: self.entry_point,
+            code_start: self.code_start,
+            code: &self.code,
+            data_start: self.data_start,
+            data: &self.data,
+            stack_start: self.stack_start,
+            stack_end: self.stack_end,
+            heap_size: self.heap_size,
+        }
     }
 }
 
@@ -543,17 +735,17 @@ pub struct Options<'a> {
     /// First address after the stack section, and the initial stack
     /// pointer: a multiple of the page size, above `stack_start`.
     pub stack_end: u32,
-    /// Heap: writeable memory after the end of the data segment of the
-    /// file, zeroed memory included, for a guest that allocates past
-    /// what it declares. A multiple of the page size. The device creates
-    /// its pages on first touch: what is asked for and not used costs
-    /// nothing.
+    /// Heap: writeable memory after the last page of the data segment
+    /// of the file, zeroed memory included, for a guest that allocates
+    /// past what it declares. A multiple of the page size. The device
+    /// creates its pages on first touch: what is asked for and not used
+    /// costs nothing.
     pub heap_size: u32,
     /// Address of the data section when the file has no data segment: a
-    /// multiple of the page size. The section starts there, or at the
-    /// end of the code if the code goes past it, as the linker script of
-    /// the guest SDK places it. It is empty unless `heap_size` is not
-    /// zero. Not read when the file has a data segment.
+    /// multiple of the page size. The section starts there, or after the
+    /// last page of the code if the code goes past it, as the linker
+    /// script of the guest SDK places it. It is empty unless `heap_size`
+    /// is not zero. Not read when the file has a data segment.
     pub data_start: u32,
 }
 
@@ -589,15 +781,16 @@ pub enum ImageError {
     SegmentOrder,
     /// The data segment starts inside the code segment.
     SegmentOverlap,
+    /// The data segment starts in a page in which the code segment has a
+    /// byte. A page is of one section: read-only, the guest could not
+    /// write its own data, and writable, its code would not stay what
+    /// was signed. Linking the data at the next page is the remedy.
+    SharedPage,
     /// No code segment, or an empty one.
     NoCode,
     /// The code segment is larger in memory than in the file: code is
     /// not zeroed memory.
     CodeNotInFile,
-    /// The code segment does not start at a page.
-    CodeStart,
-    /// The code segment is not a whole number of pages.
-    CodeLength,
     /// The entry point is not in the code segment.
     EntryOutsideCode,
     /// The entry point is an odd address.
@@ -605,19 +798,13 @@ pub enum ImageError {
     /// The data segment has more bytes than its size in memory. Not
     /// reached with an image that [`Image::parse`] made.
     SegmentSize,
-    /// The data section does not start at a page: the data segment, or
-    /// [`Options::data_start`] when the file has none.
+    /// [`Options::data_start`] is not the address of a page, and the
+    /// file has no data segment.
     DataStart,
-    /// The bytes of the data segment in the file, its initialized data,
-    /// are not a whole number of pages.
-    DataLength,
-    /// The memory of the data segment that is not in the file, its
-    /// zeroed memory, is not a whole number of pages.
-    ZeroedLength,
     /// [`Options::heap_size`] is not a whole number of pages.
     HeapSize,
-    /// A section ends above the address space, or its size does not fit
-    /// in 32 bits.
+    /// A section ends above the last page that has an end, at
+    /// `0xffffff00`, or its size does not fit in 32 bits.
     TooLarge,
     /// [`Options::stack_start`] is not the address of a page.
     StackStart,
@@ -642,18 +829,16 @@ impl fmt::Display for ImageError {
             Self::SecondData => "more than one data segment",
             Self::SegmentOrder => "the data segment is before the code segment",
             Self::SegmentOverlap => "the data segment overlaps the code segment",
+            Self::SharedPage => {
+                "the data segment starts in a page of the code segment: \
+                 a page of 256 bytes is either read-only or writable"
+            }
             Self::NoCode => "no code segment, or an empty one",
             Self::CodeNotInFile => "the code segment is larger in memory than in the file",
-            Self::CodeStart => "the code segment does not start at a page",
-            Self::CodeLength => "the code segment is not a whole number of pages",
             Self::EntryOutsideCode => "the entry point is not in the code segment",
             Self::EntryOdd => "the entry point is an odd address",
             Self::SegmentSize => "the data segment has more bytes than its size in memory",
             Self::DataStart => "the data section does not start at a page",
-            Self::DataLength => "the initialized data is not a whole number of pages",
-            Self::ZeroedLength => {
-                "the zeroed memory of the data segment is not a whole number of pages"
-            }
             Self::HeapSize => "the heap is not a whole number of pages",
             Self::TooLarge => "a section does not fit in the address space",
             Self::StackStart => "the stack section does not start at a page",
@@ -675,7 +860,7 @@ pub enum PackageError {
     /// What the file loads is not an application.
     Image(ImageError),
     /// The packager refused the specification. Not reached: what
-    /// [`Image::app_spec`] returns is a specification that the packager
+    /// [`Image::layout`] returns is an application that the packager
     /// accepts.
     Spec(SpecError),
 }
@@ -711,15 +896,15 @@ impl From<SpecError> for PackageError {
 }
 
 /// Builds and signs the package of the application in the ELF file
-/// `file`: [`Image::parse`], [`Image::app_spec`] with `options`, then
-/// [`Package::build`].
+/// `file`: [`Image::parse`], [`Image::layout`] with `options`, then
+/// [`Package::build`] of its [specification](Layout::spec).
 ///
 /// The package is signed with the public test key, as every package of
 /// this crate: see [`test_keys`](crate::test_keys).
 pub fn package(file: &[u8], options: &Options<'_>) -> Result<Package, PackageError> {
     let image = Image::parse(file)?;
-    let spec = image.app_spec(options)?;
-    Ok(Package::build(&spec)?)
+    let layout = image.layout(options)?;
+    Ok(Package::build(&layout.spec())?)
 }
 
 #[cfg(test)]
@@ -768,8 +953,13 @@ mod tests {
         }
     }
 
+    /// The image with the default options, laid out.
+    fn laid_out(image: &Image<'_>) -> Layout<'static> {
+        image.layout(&Options::default()).unwrap()
+    }
+
     fn refused(image: &Image<'_>, options: &Options<'_>) -> ImageError {
-        image.app_spec(options).unwrap_err()
+        image.layout(options).unwrap_err()
     }
 
     /// Why the image is refused with the default options.
@@ -797,7 +987,8 @@ mod tests {
             version: Some("1.0"),
             ..Options::default()
         };
-        let spec = image().app_spec(&options).unwrap();
+        let layout = image().layout(&options).unwrap();
+        let spec = layout.spec();
         assert_eq!(
             spec,
             AppSpec {
@@ -837,13 +1028,13 @@ mod tests {
             heap_size: 0x1000,
             ..Options::default()
         };
-        let spec = image().app_spec(&options).unwrap();
-        assert_eq!(spec.heap_size, 4 * PAGE + 0x1000);
-        let package = Package::build(&spec).unwrap();
+        let layout = image().layout(&options).unwrap();
+        assert_eq!(layout.heap_size, 4 * PAGE + 0x1000);
+        let package = Package::build(&layout.spec()).unwrap();
         assert_eq!(package.manifest().bss, 0x2_0100);
         assert_eq!(package.manifest().data.end, 0x2_1500);
         // The stack and the heap are not in the hash of the application.
-        let plain = Package::build(&image().app_spec(&Options::default()).unwrap()).unwrap();
+        let plain = Package::build(&laid_out(&image()).spec()).unwrap();
         assert_eq!(package.manifest().app_hash, plain.manifest().app_hash);
     }
 
@@ -854,41 +1045,39 @@ mod tests {
             mem_size: 3 * PAGE,
             ..data()
         };
-        let spec = with(&[code(), all_in_file])
-            .app_spec(&Options::default())
-            .unwrap();
-        assert_eq!((spec.data.len(), spec.heap_size), (3 * PAGE_SIZE, 0));
+        let layout = laid_out(&with(&[code(), all_in_file]));
+        assert_eq!((layout.data.len(), layout.heap_size), (3 * PAGE_SIZE, 0));
 
         let none_in_file = Segment {
             data: &[],
             mem_size: 2 * PAGE,
             ..data()
         };
-        let spec = with(&[code(), none_in_file])
-            .app_spec(&Options::default())
-            .unwrap();
-        assert_eq!((spec.data_start, spec.data.len()), (DATA_ADDR, 0));
-        assert_eq!(spec.heap_size, 2 * PAGE);
+        let layout = laid_out(&with(&[code(), none_in_file]));
+        assert_eq!((layout.data_start, layout.data.len()), (DATA_ADDR, 0));
+        assert_eq!(layout.heap_size, 2 * PAGE);
 
-        // A segment of nothing is a data section of nothing.
-        let empty = Segment {
-            data: &[],
-            mem_size: 0,
-            ..data()
-        };
-        let spec = with(&[code(), empty])
-            .app_spec(&Options::default())
-            .unwrap();
-        assert_eq!((spec.data_start, spec.data.len()), (DATA_ADDR, 0));
-        assert_eq!(spec.heap_size, 0);
+        // A segment of nothing is a data section of nothing, at a page
+        // or inside one.
+        for addr in [DATA_ADDR, DATA_ADDR + 0x7c, DATA_ADDR + 0xff] {
+            let empty = Segment {
+                addr,
+                data: &[],
+                mem_size: 0,
+                ..data()
+            };
+            let layout = laid_out(&with(&[code(), empty]));
+            assert_eq!((layout.data_start, layout.data.len()), (DATA_ADDR, 0));
+            assert_eq!(layout.heap_size, 0);
+        }
     }
 
     #[test]
     fn an_image_without_data_gets_an_empty_data_section() {
-        let spec = with(&[code()]).app_spec(&Options::default()).unwrap();
-        assert_eq!(spec.data_start, DEFAULT_DATA_START);
-        assert_eq!((spec.data.len(), spec.heap_size), (0, 0));
-        let package = Package::build(&spec).unwrap();
+        let layout = laid_out(&with(&[code()]));
+        assert_eq!(layout.data_start, DEFAULT_DATA_START);
+        assert_eq!((layout.data.len(), layout.heap_size), (0, 0));
+        let package = Package::build(&layout.spec()).unwrap();
         let manifest = package.manifest();
         assert_eq!(
             (manifest.data.start, manifest.data.end),
@@ -902,32 +1091,31 @@ mod tests {
             data_start: 0x0003_0000,
             ..Options::default()
         };
-        let spec = with(&[code()]).app_spec(&options).unwrap();
-        assert_eq!((spec.data_start, spec.heap_size), (0x3_0000, 0x300));
+        let layout = with(&[code()]).layout(&options).unwrap();
+        assert_eq!((layout.data_start, layout.heap_size), (0x3_0000, 0x300));
 
-        // Code that goes past the address pushes the section after it.
+        // Code that goes past the address pushes the section after it:
+        // after its last page, which it need not fill.
         static LARGE: [u8; 0x1_0100] = [0x13; 0x1_0100];
-        let large = Segment {
-            data: &LARGE,
-            mem_size: 0x1_0100,
-            ..code()
-        };
-        let spec = with(&[large]).app_spec(&Options::default()).unwrap();
-        assert_eq!(spec.data_start, 0x2_0100);
-        let up_to = Segment {
-            data: &LARGE[..0x1_0000],
-            mem_size: 0x1_0000,
-            ..code()
-        };
-        let spec = with(&[up_to]).app_spec(&Options::default()).unwrap();
-        assert_eq!(spec.data_start, 0x2_0000);
+        for (size, data_start) in [
+            (0x1_0000, 0x2_0000),
+            (0x1_0001, 0x2_0100),
+            (0x1_0100, 0x2_0100),
+        ] {
+            let large = Segment {
+                data: &LARGE[..size],
+                mem_size: size as u32,
+                ..code()
+            };
+            assert_eq!(laid_out(&with(&[large])).data_start, data_start);
+        }
 
         // The address is not read when the file has a data segment.
         let options = Options {
             data_start: 0x1234,
             ..Options::default()
         };
-        assert_eq!(image().app_spec(&options).unwrap().data_start, DATA_ADDR);
+        assert_eq!(image().layout(&options).unwrap().data_start, DATA_ADDR);
         assert_eq!(refused(&with(&[code()]), &options), ImageError::DataStart);
     }
 
@@ -993,7 +1181,12 @@ mod tests {
         };
         assert_eq!(why(&with(&[code(), just_below])), ImageError::SegmentOrder);
 
-        for addr in [CODE_ADDR, CODE_ADDR + PAGE] {
+        for addr in [
+            CODE_ADDR,
+            CODE_ADDR + 1,
+            CODE_ADDR + PAGE,
+            CODE_ADDR + 0x1ff,
+        ] {
             let inside = Segment { addr, ..data() };
             assert_eq!(why(&with(&[code(), inside])), ImageError::SegmentOverlap);
         }
@@ -1002,22 +1195,73 @@ mod tests {
             addr: CODE_ADDR + 2 * PAGE,
             ..data()
         };
-        let spec = with(&[code(), after])
-            .app_spec(&Options::default())
-            .unwrap();
-        assert_eq!(spec.data_start, 0x1_0200);
+        assert_eq!(laid_out(&with(&[code(), after])).data_start, 0x1_0200);
+    }
+
+    /// The pages of a segment of `size` bytes of `0x13` at `addr`: zeros,
+    /// the bytes, zeros.
+    fn padded(addr: u32, size: usize) -> Vec<u8> {
+        let before = (addr % PAGE) as usize;
+        let mut pages = vec![0; before];
+        pages.resize(before + size, 0x13);
+        pages.resize(pages.len().next_multiple_of(PAGE_SIZE), 0);
+        pages
     }
 
     #[test]
-    fn code_is_whole_pages_of_the_file() {
+    fn code_is_rounded_out_to_pages_with_zeros() {
+        // Where the segment is, its size, and the pages of the code.
+        for (addr, size, start, end) in [
+            // Whole pages: nothing is added.
+            (0x1_0000, 0x200, 0x1_0000, 0x1_0200),
+            // The end inside a page: a guest of upstream's C SDK.
+            (0x1_0000, 0x1e0, 0x1_0000, 0x1_0200),
+            (0x1_0000, 1, 0x1_0000, 0x1_0100),
+            (0x1_0000, 0x101, 0x1_0000, 0x1_0200),
+            // The start inside a page.
+            (0x1_00b4, 0x14c, 0x1_0000, 0x1_0200),
+            (0x1_00fe, 2, 0x1_0000, 0x1_0100),
+            // Both, in one page and over three.
+            (0x1_0010, 0x20, 0x1_0000, 0x1_0100),
+            (0x1_00fe, 0x104, 0x1_0000, 0x1_0300),
+        ] {
+            let segment = Segment {
+                addr,
+                data: &CODE[..size],
+                mem_size: size as u32,
+                ..code()
+            };
+            let image = Image {
+                entry: addr,
+                segments: vec![segment, data()],
+            };
+            let layout = laid_out(&image);
+            let context = format!("{size:#x} bytes at {addr:#x}");
+            assert_eq!(layout.code_start, start, "{context}");
+            assert_eq!(layout.code.len(), (end - start) as usize, "{context}");
+            assert_eq!(layout.code, padded(addr, size), "{context}");
+            // The data is where it was.
+            assert_eq!(layout.data_start, DATA_ADDR, "{context}");
+        }
+    }
+
+    #[test]
+    fn the_code_is_all_in_the_file() {
         let code_with = |change: fn(&mut Segment<'static>)| {
             let mut segment = code();
             change(&mut segment);
             why(&with(&[segment, data()]))
         };
-        assert_eq!(code_with(|code| code.addr += 4), ImageError::CodeStart);
         assert_eq!(
             code_with(|code| code.mem_size += PAGE),
+            ImageError::CodeNotInFile
+        );
+        // Not even to the end of its last page.
+        assert_eq!(
+            code_with(|code| {
+                code.data = &CODE[..0x1e0];
+                code.mem_size = 0x200;
+            }),
             ImageError::CodeNotInFile
         );
         // More bytes than memory: not what the loader gives.
@@ -1027,36 +1271,16 @@ mod tests {
         );
         assert_eq!(
             code_with(|code| {
-                code.data = &CODE[..PAGE_SIZE + 4];
-                code.mem_size = PAGE + 4;
-            }),
-            ImageError::CodeLength
-        );
-        assert_eq!(
-            code_with(|code| {
-                code.data = &CODE[..12];
-                code.mem_size = 12;
-            }),
-            ImageError::CodeLength
-        );
-        assert_eq!(
-            code_with(|code| {
                 code.data = &[];
                 code.mem_size = 0;
             }),
             ImageError::NoCode
         );
-        // The last page of the address space cannot end the code: the
-        // end of a section is an address.
-        assert_eq!(
-            code_with(|code| code.addr = 0xffff_fe00),
-            ImageError::TooLarge
-        );
     }
 
     #[test]
     fn the_entry_point_is_an_instruction_of_the_code() {
-        let entry = |entry| Image { entry, ..image() }.app_spec(&Options::default());
+        let entry = |entry| Image { entry, ..image() }.layout(&Options::default());
         for accepted in [CODE_ADDR, CODE_ADDR + 2, CODE_ADDR + 2 * PAGE - 2] {
             assert_eq!(entry(accepted).unwrap().entry_point, accepted);
         }
@@ -1066,57 +1290,226 @@ mod tests {
         for odd in [CODE_ADDR + 1, CODE_ADDR + 2 * PAGE - 1] {
             assert_eq!(entry(odd).unwrap_err(), ImageError::EntryOdd);
         }
+
+        // In the segment, not in the zeros that complete its pages.
+        let inside = Segment {
+            addr: CODE_ADDR + 0x10,
+            data: &CODE[..0x20],
+            mem_size: 0x20,
+            ..code()
+        };
+        let entry = |entry| {
+            let image = Image {
+                entry,
+                segments: vec![inside],
+            };
+            image.layout(&Options::default()).map(|_| ())
+        };
+        assert_eq!(entry(CODE_ADDR + 0x10), Ok(()));
+        assert_eq!(entry(CODE_ADDR + 0x2e), Ok(()));
+        for zeros in [
+            CODE_ADDR,
+            CODE_ADDR + 0xe,
+            CODE_ADDR + 0x30,
+            CODE_ADDR + 0xfe,
+        ] {
+            assert_eq!(entry(zeros), Err(ImageError::EntryOutsideCode));
+        }
     }
 
     #[test]
-    fn data_is_whole_pages_in_the_file_and_in_memory() {
-        let data_with = |change: fn(&mut Segment<'static>)| {
-            let mut segment = data();
-            change(&mut segment);
-            why(&with(&[code(), segment]))
+    fn data_is_rounded_out_to_pages_with_zeros() {
+        // Where the segment is, its sizes in the file and in memory;
+        // then where the section starts, its pages of initialized data
+        // and its pages of zeroed memory.
+        for (addr, file_size, mem_size, start, initialized, zeroed) in [
+            // Whole pages: nothing is added.
+            (0x2_0000, 0x100, 0x500, 0x2_0000, 1, 4),
+            // Zeroed memory only, inside one page: a guest of upstream's
+            // C SDK.
+            (0x1_11e0, 0, 4, 0x1_1100, 0, 1),
+            (0x2_00ff, 0, 1, 0x2_0000, 0, 1),
+            (0x2_00ff, 0, 2, 0x2_0000, 0, 2),
+            (0x2_0080, 0, 0x300, 0x2_0000, 0, 4),
+            // The start inside a page.
+            (0x2_0010, 0xf0, 0xf0, 0x2_0000, 1, 0),
+            (0x2_00ff, 0x101, 0x101, 0x2_0000, 2, 0),
+            // The bytes of the file end inside a page, and the memory
+            // in the same page, at its end, in the next, further.
+            (0x2_0000, 0x10, 0x10, 0x2_0000, 1, 0),
+            (0x2_0000, 0x10, 0x80, 0x2_0000, 1, 0),
+            (0x2_0000, 0x10, 0x100, 0x2_0000, 1, 0),
+            (0x2_0000, 0x10, 0x101, 0x2_0000, 1, 1),
+            (0x2_0000, 0x10, 0x480, 0x2_0000, 1, 4),
+            // Everything inside pages.
+            (0x2_0034, 0x100, 0x300, 0x2_0000, 2, 2),
+            (0x2_00fe, 4, 0x206, 0x2_0000, 2, 2),
+            (0x2_0001, 1, 2, 0x2_0000, 1, 0),
+        ] {
+            let segment = Segment {
+                addr,
+                data: &DATA[..file_size],
+                mem_size,
+                ..data()
+            };
+            let layout = laid_out(&with(&[code(), segment]));
+            let context = format!("{file_size:#x} of {mem_size:#x} bytes at {addr:#x}");
+            assert_eq!(layout.data_start, start, "{context}");
+            assert_eq!(layout.data.len(), initialized * PAGE_SIZE, "{context}");
+            assert_eq!(layout.heap_size, zeroed * PAGE, "{context}");
+            // The bytes of the file where the file has them, and zeros.
+            let mut expected = padded(addr, file_size);
+            expected
+                .iter_mut()
+                .for_each(|byte| *byte = *byte / 0x13 * 0xda);
+            match file_size {
+                0 => assert!(layout.data.is_empty(), "{context}"),
+                _ => assert_eq!(layout.data, expected, "{context}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_code_and_the_data_share_no_page() {
+        // The code ends at 0x101e0, inside its second page.
+        let short = Segment {
+            data: &CODE[..0x1e0],
+            mem_size: 0x1e0,
+            ..code()
         };
-        assert_eq!(data_with(|data| data.addr += 0x80), ImageError::DataStart);
-        assert_eq!(
-            data_with(|data| {
-                data.data = &DATA[..PAGE_SIZE + 1];
-                data.mem_size += 1;
-            }),
-            ImageError::DataLength
-        );
-        assert_eq!(
-            data_with(|data| data.mem_size += 4),
-            ImageError::ZeroedLength
-        );
-        // More bytes than memory: not what the loader gives.
-        assert_eq!(
-            data_with(|data| data.mem_size = PAGE - 1),
-            ImageError::SegmentSize
-        );
-        // Zeroed memory up to the last address, and past it with a heap.
-        assert_eq!(
-            data_with(|data| {
-                data.addr = 0xffff_fb00;
-                data.mem_size = 5 * PAGE;
-            }),
-            ImageError::TooLarge
-        );
-        let top = Segment {
-            addr: 0xffff_fa00,
+        for (addr, mem_size) in [
+            // Right after the code, and further in its last page.
+            (0x1_01e0, 5 * PAGE),
+            (0x1_01e4, 4),
+            (0x1_01ff, 1),
+            // A segment of nothing has no page, and is refused all the
+            // same: its section would start in the code.
+            (0x1_01f0, 0),
+        ] {
+            let shared = Segment {
+                addr,
+                data: &[],
+                mem_size,
+                ..data()
+            };
+            assert_eq!(
+                why(&with(&[short, shared])),
+                ImageError::SharedPage,
+                "{mem_size:#x} bytes at {addr:#x}"
+            );
+        }
+        // With bytes of the file too.
+        let shared = Segment {
+            addr: 0x1_01e0,
             ..data()
         };
-        let options = Options {
-            heap_size: PAGE,
-            ..Options::default()
+        assert_eq!(why(&with(&[short, shared])), ImageError::SharedPage);
+        // Inside the code segment, it is an overlap.
+        let inside = Segment {
+            addr: 0x1_01df,
+            ..data()
         };
+        assert_eq!(why(&with(&[short, inside])), ImageError::SegmentOverlap);
+
+        // The next page is free, from its first byte and from any other.
+        for addr in [0x1_0200, 0x1_0201, 0x1_02ff] {
+            let next = Segment { addr, ..data() };
+            let layout = laid_out(&with(&[short, next]));
+            assert_eq!((layout.code.len(), layout.data_start), (0x200, 0x1_0200));
+        }
+    }
+
+    #[test]
+    fn at_the_edges_of_the_address_space() {
+        // Code in the first page, from the address 0 and inside it.
+        for addr in [0, 0x40] {
+            let first = Segment {
+                addr,
+                data: &CODE[..0x80],
+                mem_size: 0x80,
+                ..code()
+            };
+            let image = Image {
+                entry: addr,
+                segments: vec![first, data()],
+            };
+            let layout = laid_out(&image);
+            assert_eq!((layout.code_start, layout.code.len()), (0, 0x100));
+        }
+
+        // The last page has no end that is an address: no section has
+        // a byte in it. The one before it is the last of a section.
+        let code_at = |addr: u32, size: usize| {
+            let segment = Segment {
+                addr,
+                data: &CODE[..size],
+                mem_size: size as u32,
+                ..code()
+            };
+            let image = Image {
+                entry: addr,
+                segments: vec![segment],
+            };
+            let options = Options {
+                data_start: 0,
+                stack_start: 0x100,
+                stack_end: 0x200,
+                ..Options::default()
+            };
+            image
+                .layout(&options)
+                .map(|layout| (layout.code_start, layout.code.len()))
+        };
+        assert_eq!(code_at(0xffff_fe00, 0x100), Ok((0xffff_fe00, 0x100)));
+        assert_eq!(code_at(0xffff_fe80, 0x80), Ok((0xffff_fe00, 0x100)));
+        assert_eq!(code_at(0xffff_fe80, 0x82), Err(ImageError::TooLarge));
+        assert_eq!(code_at(0xffff_ff00, 0x80), Err(ImageError::TooLarge));
+        assert_eq!(code_at(0xffff_fffe, 1), Err(ImageError::TooLarge));
+
+        let data_at = |addr: u32, file_size: usize, mem_size: u32, heap_size: u32| {
+            let segment = Segment {
+                addr,
+                data: &DATA[..file_size],
+                mem_size,
+                ..data()
+            };
+            let options = Options {
+                heap_size,
+                ..Options::default()
+            };
+            with(&[code(), segment])
+                .layout(&options)
+                .map(|layout| (layout.data_start, layout.data.len(), layout.heap_size))
+        };
+        // Zeroed memory up to the last page, and past it with a heap.
         assert_eq!(
-            with(&[code(), top])
-                .app_spec(&Options::default())
-                .map(|spec| spec.heap_size),
-            Ok(4 * PAGE)
+            data_at(0xffff_fa00, 0x100, 0x500, 0),
+            Ok((0xffff_fa00, 0x100, 0x400))
         );
         assert_eq!(
-            refused(&with(&[code(), top]), &options),
-            ImageError::TooLarge
+            data_at(0xffff_fa00, 0x100, 0x500, PAGE),
+            Err(ImageError::TooLarge)
+        );
+        assert_eq!(
+            data_at(0xffff_fa80, 0x100, 0x480, 0),
+            Ok((0xffff_fa00, 0x200, 0x300))
+        );
+        // One byte in the last page: of the memory, of the file.
+        assert_eq!(
+            data_at(0xffff_fa80, 0x100, 0x481, 0),
+            Err(ImageError::TooLarge)
+        );
+        assert_eq!(
+            data_at(0xffff_fe80, 0x81, 0x81, 0),
+            Err(ImageError::TooLarge)
+        );
+        assert_eq!(data_at(0xffff_ff00, 0, 1, 0), Err(ImageError::TooLarge));
+        // A segment of nothing there has no byte in it.
+        assert_eq!(data_at(0xffff_ff80, 0, 0, 0), Ok((0xffff_ff00, 0, 0)));
+        // More bytes than memory: not what the loader gives.
+        assert_eq!(
+            data_at(0x2_0000, 0x100, 0xff, 0),
+            Err(ImageError::SegmentSize)
         );
     }
 
@@ -1127,7 +1520,7 @@ mod tests {
                 heap_size,
                 ..Options::default()
             };
-            image().app_spec(&options).map(|spec| spec.heap_size)
+            image().layout(&options).map(|layout| layout.heap_size)
         };
         assert_eq!(heap(0x100), Ok(0x500));
         assert_eq!(heap(1), Err(ImageError::HeapSize));
@@ -1138,20 +1531,36 @@ mod tests {
         assert_eq!(heap(0x7ffc_fc00), Err(ImageError::StackOverlap));
         assert_eq!(heap(0xffff_ff00), Err(ImageError::TooLarge));
         assert_eq!(heap(0xffff_fb00), Err(ImageError::TooLarge));
+
+        // The heap follows the last page of the segment, wherever the
+        // segment ends in it.
+        let inside = Segment {
+            addr: DATA_ADDR + 0x34,
+            data: &DATA[..0x10],
+            mem_size: 0x120,
+            ..data()
+        };
+        let options = Options {
+            heap_size: 0x300,
+            ..Options::default()
+        };
+        let layout = with(&[code(), inside]).layout(&options).unwrap();
+        assert_eq!((layout.data.len(), layout.heap_size), (0x100, 0x400));
     }
 
     #[test]
     fn the_stack_is_whole_pages_apart_from_the_rest() {
-        let stack = |stack_start, stack_end| {
+        let stack_of = |image: &Image<'_>, stack_start, stack_end| {
             let options = Options {
                 stack_start,
                 stack_end,
                 ..Options::default()
             };
-            image()
-                .app_spec(&options)
-                .map(|spec| (spec.stack_start, spec.stack_end))
+            image
+                .layout(&options)
+                .map(|layout| (layout.stack_start, layout.stack_end))
         };
+        let stack = |stack_start, stack_end| stack_of(&image(), stack_start, stack_end);
         // Anywhere that is free: below the code, between the code and
         // the data, above the data, at the top of the address space.
         for (start, end) in [
@@ -1180,6 +1589,43 @@ mod tests {
         ] {
             assert_eq!(stack(start, end), Err(ImageError::StackOverlap));
         }
+
+        // The pages of a segment are its section, where the segment
+        // starts and ends inside them: code from 0x10110 to 0x102f0,
+        // data from 0x20110 to 0x202f0.
+        let inside = with(&[
+            Segment {
+                addr: CODE_ADDR + 0x110,
+                data: &CODE[..0x1e0],
+                mem_size: 0x1e0,
+                ..code()
+            },
+            Segment {
+                addr: DATA_ADDR + 0x110,
+                data: &DATA[..0x10],
+                mem_size: 0x1e0,
+                ..data()
+            },
+        ]);
+        let inside = Image {
+            entry: CODE_ADDR + 0x110,
+            ..inside
+        };
+        for (start, end) in [
+            (0x1_0000, 0x1_0100),
+            (0x1_0300, 0x2_0100),
+            (0x2_0300, 0x2_0400),
+        ] {
+            assert_eq!(stack_of(&inside, start, end), Ok((start, end)));
+        }
+        for (start, end) in [
+            (0x1_0000, 0x1_0200),
+            (0x1_0200, 0x1_0400),
+            (0x2_0000, 0x2_0200),
+            (0x2_0200, 0x2_0300),
+        ] {
+            assert_eq!(stack_of(&inside, start, end), Err(ImageError::StackOverlap));
+        }
     }
 
     #[test]
@@ -1200,6 +1646,11 @@ mod tests {
         assert_eq!(
             ImageError::EntryOdd.to_string(),
             "the entry point is an odd address"
+        );
+        assert_eq!(
+            ImageError::SharedPage.to_string(),
+            "the data segment starts in a page of the code segment: \
+             a page of 256 bytes is either read-only or writable"
         );
         // The error of the whole way says what the step said.
         assert_eq!(
