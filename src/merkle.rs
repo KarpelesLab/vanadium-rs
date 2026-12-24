@@ -376,12 +376,33 @@ impl MerkleTree {
         // 1. The proof must be a proof of the old entry: the host's tree
         //    did hold this address at this counter.
         let ok = self.verify_proof(platform, old, proof, flow);
+        let done = self.replace(platform, ok, old, new, proof);
+        flow.grant(STEP_UPDATE, done);
+        done
+    }
 
+    /// The second half of [`update`](Self::update), when `ok` says that
+    /// `proof` proves `old`: the commit, and whether it is made.
+    fn replace<P: Platform>(
+        &mut self,
+        platform: &mut P,
+        ok: GsBool,
+        old: Entry,
+        new: Entry,
+        proof: Proof<'_>,
+    ) -> GsBool {
         gs_if!((ok) {
             // 2. Replace the leaf and recompute the root.
             let leaf = hash_entry(platform, new);
             let root = proof_hash(platform, leaf, proof);
-            self.set_root(&root);
+            // Another entry is another root. The digests of the proof of
+            // `old` are still where the same steps have just left them:
+            // a copy or a hash that a fault loses here gives the root
+            // that is there already (S3).
+            if old != new {
+                self.root.eq_bytes(&root).assert_false();
+            }
+            self.root = SecBytes::from(&root);
 
             // The last entry follows if it is the one that was replaced.
             let was_last = self.last_addr.eq(old.addr) & self.last_counter.eq(old.counter);
@@ -391,10 +412,11 @@ impl MerkleTree {
             });
             // Entered without its decision, the block ends here (S1).
             ok.assert_true();
+            // The answer is that the root is the new one (S3).
+            return ok & self.root.eq_bytes(&root);
         });
 
-        flow.grant(STEP_UPDATE, ok);
-        ok
+        GsBool::FALSE
     }
 
     /// The body of [`insert`](Self::insert): everything but the record of
@@ -415,14 +437,15 @@ impl MerkleTree {
             // The first entry: the tree is its leaf.
             let last = self.last_entry();
             let root = hash_entry(platform, entry);
-            self.set_root(&root);
+            self.root = SecBytes::from(&root);
             self.set_last_entry(entry);
             self.size.set(1);
             self.sum ^= sum_of(0, last) ^ sum_of(1, entry);
             // Entered without its decision, the block ends here (S1).
             empty.assert_true();
-            // The answer is the decision that led here, not a constant.
-            return empty;
+            // The answer is the decision that led here, not a constant,
+            // and that the root is the new one (S3).
+            return empty & self.root.eq_bytes(&root);
         });
 
         gs_if!((self.size.eq(u32::MAX)) {
@@ -463,7 +486,12 @@ impl MerkleTree {
                 let leaf = hash_entry(platform, entry);
                 let parent = hash_nodes(platform, &subtree, &leaf);
                 let root = proof_hash(platform, parent, rest);
-                self.set_root(&root);
+                // One more entry is another root. The digests of the
+                // proof of the last entry are still where step 1 has
+                // left them: a copy or a hash that a fault loses here
+                // gives the root that is there already (S3).
+                self.root.eq_bytes(&root).assert_false();
+                self.root = SecBytes::from(&root);
 
                 self.set_last_entry(entry);
                 self.size.inc();
@@ -472,7 +500,8 @@ impl MerkleTree {
                 // Entered without its decision, the block ends here (S1).
                 ok.assert_true();
 
-                return ok;
+                // The answer is that the root is the new one (S3).
+                return ok & self.root.eq_bytes(&root);
             });
         });
 
@@ -541,17 +570,6 @@ impl MerkleTree {
     /// The last entry, decoded to be hashed.
     fn last_entry(&self) -> Entry {
         Entry::new(self.last_addr.get(), self.last_counter.get())
-    }
-
-    /// Stores a new root, and checks that it is stored.
-    fn set_root(&mut self, root: &Digest) {
-        self.root = SecBytes::from(root);
-        // A store that did not happen leaves the previous root, which is
-        // a valid one...
-        self.root.eq_bytes(root).assert_true();
-        // ...and one that was cut short leaves a root without its check
-        // copy. Last, for what `verify_integrity` says of its own end.
-        self.root.verify();
     }
 
     /// Stores a new last entry, and checks that it is stored.
