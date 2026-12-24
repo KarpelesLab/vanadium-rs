@@ -23,6 +23,8 @@
 #   - the host simulator and the device of this repository, vanadium-host
 #     and vanadium-device (../../host): the packager, the page server and
 #     the streaming VM, as two processes;
+#   - upstream's C VM as a device for that host, as
+#     ../../host/tools/upstream/build.sh builds it;
 #   - upstream's C SDK (mini-c-sdk/risc-v) and its test guest
 #     (mini-c-sdk/test/test.c), as their build.sh do, for RV32IMC;
 #   - c-guest/keccak.c, with upstream's C SDK.
@@ -50,7 +52,11 @@
 #   - the manifest and its signature are those that upstream's simulator
 #     makes of the same file;
 #   - the output and the traffic, page requests and page commits, are
-#     those of upstream's streaming VM, for the guests that run on it.
+#     those of upstream's streaming VM, for the guests that run on it;
+#   - upstream's C VM, served the same package by vanadium-host in place
+#     of vanadium-device, sends the same bytes and ends the same, for the
+#     same guests, and asks for the same pages when the guest prints
+#     nothing.
 #
 # The guests of upstream's C SDK are not laid out in whole pages, and
 # upstream has no tool that packages them. vanadium-host rounds their
@@ -126,6 +132,10 @@ cargo build --release --manifest-path "$repository/host/Cargo.toml" \
     --bins --target-dir "$work/host"
 host=$work/host/release/vanadium-host
 device=$work/host/release/vanadium-device
+
+echo "== upstream's C VM as a device"
+"$repository/host/tools/upstream/build.sh" "$upstream" "$work/upstream-device"
+upstream_device=$work/upstream-device/vm
 
 echo "== upstream's C SDK and the C guests"
 c=$work/c
@@ -286,14 +296,13 @@ vm_case() {
         >"$out.package" 2>"$out.package.err" || :
     # The device is started with one more argument, the signature. Its
     # standard error has the text of the debug calls.
+    : >"$out.device.err"
     $limit "$host" run "$program" --name guest --app-version 1.0 --timeout 100 "$@" -- \
         sh -c 'exec "$1" "$3" 2>"$2"' sh "$device" "$out.device.err" \
         >"$out.sent" 2>"$out.host.err" || :
     # The lines of the device itself are not the guest's.
-    {
-        grep -a -v '^vanadium-device: ' "$out.device.err" || :
-        cat "$out.sent"
-    } >"$out.vm"
+    grep -a -v '^vanadium-device: ' "$out.device.err" >"$out.debug" || :
+    cat "$out.debug" "$out.sent" >"$out.vm"
 
     cmp -s "$out.flat" "$out.vm" || fail DIFFERENT
     if [ "$digest" != - ] && ! grep -a -q -x "$digest" "$out.vm"; then
@@ -309,6 +318,17 @@ vm_case() {
         cmp -s "$out.stream" "$out.vm" || fail DIFFERENT
         theirs=$(sed -n 's/^stream-vm: verdict //p' "$out.stream.err")
         [ -n "$theirs" ] && [ "$theirs" = "$traffic" ] || fail 'OTHER TRAFFIC'
+
+        # The same package and the same host, for upstream's C VM. That
+        # device is built without HAS_DEBUG: it does not read the text of
+        # a debug call, and asks for fewer pages of a guest that prints.
+        $limit "$host" run "$program" --name guest --app-version 1.0 --timeout 100 "$@" -- \
+            "$upstream_device" >"$out.c-device" 2>"$out.c-device.err" || :
+        cmp -s "$out.sent" "$out.c-device" || fail DIFFERENT
+        theirs=$(sed -n 's/^vanadium-host: verdict //p' "$out.c-device.err")
+        [ -s "$out.debug" ] || [ "$theirs" = "$traffic" ] || fail 'OTHER TRAFFIC'
+        # With or without the text, the run ends the same.
+        [ "${theirs%%,*}" = "${traffic%%,*}" ] || fail DIFFERENT
     fi
 
     [ "$verdict" = ok ] || failures=$((failures + 1))
