@@ -9,7 +9,7 @@ exclude = ["campaign", "fuzz", "sdk"]
 
 [package]
 name = "vanadium-rs"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
