@@ -112,6 +112,9 @@
 
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
+// The build script of a guest is shown above as the file that it is,
+// with its `main`.
+#![allow(clippy::needless_doctest_main)]
 
 #[cfg(all(target_arch = "riscv32", target_os = "none"))]
 #[path = "riscv.rs"]
