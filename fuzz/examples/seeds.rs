@@ -1384,6 +1384,18 @@ fn merkle_seeds() -> Vec<(&'static str, Vec<u8>)> {
         (VERIFY, 0, 0, 9, 8),
         (UPDATE, 0, 10, 9, 8),
     ];
+    // An update to the entry that is there already, which is refused:
+    // with the proof of the tree, and with each spoiled one.
+    let same: Vec<_> = (0..=merkle::SPOILS)
+        .flat_map(|spoil| {
+            [
+                (UPDATE, 0, 9, 0, 0),
+                (UPDATE, 0, 9, spoil, 3),
+                (VERIFY, 0, 0, 0, 0),
+                (UPDATE, 0, 10, 0, 0),
+            ]
+        })
+        .collect();
     let growing: Vec<_> = (0..20).map(|turn| (INSERT, turn, 1, 0, 0)).collect();
     let large = [
         (VERIFY, 0, 0, 0, 0),
@@ -1412,6 +1424,11 @@ fn merkle_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("from_nothing", session([0, 1, 0, 0], &growing)),
         ("spoiled", session([7, 2, 0, 0], &spoiled)),
         ("spoiled_larger", session([33, 2, 0, 0], &spoiled)),
+        ("update_to_the_same_entry", session([5, 1, 0, 0], &same)),
+        (
+            "update_to_the_same_entry_larger",
+            session([33, 2, 0, 0], &same),
+        ),
         // A device that was given another size than that of the tree.
         ("size_at_its_end", session([6, 3, 4, 5], &honest)),
         ("size_of_nothing", session([6, 3, 5, 2], &honest)),

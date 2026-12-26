@@ -22,6 +22,9 @@
 //!   the full tree: this is computed here, from the documentation. The
 //!   only proof that does is the one that the full tree gives for an
 //!   entry that it holds, up to the spelling of the side of a node.
+//!   An update to the entry that is there already is refused whatever
+//!   its proof: the verification of the proof is then recorded with its
+//!   own answer, and the update with a refusal.
 //! * `insert` accepts any proof when the tree is empty, and otherwise
 //!   exactly when the proof proves the last entry.
 //! * After an operation that is accepted, the full tree does the same,
@@ -198,6 +201,31 @@ fn shown(size: u32, last: Entry) -> String {
 /// The platform of the device: its hash function, and no host.
 type Platform = SoftwarePlatform<Disconnected>;
 
+/// What the verification of the proof records in an update: the answer
+/// of the update, unless the update is to the entry that is there
+/// already. That one is refused, and its proof has an answer of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verified {
+    /// As the operation answers.
+    AsAnswered,
+    /// The proof proves, or does not, whatever the operation answers.
+    Known(bool),
+    /// The model does not know the root, and so not whether it proves.
+    Unknown,
+}
+
+impl Verified {
+    /// For an update of `old` to `new` whose proof proves `old`, if the
+    /// model knows.
+    fn of_update(old: Entry, new: Entry, proves: Option<bool>) -> Self {
+        match (old == new, proves) {
+            (false, _) => Self::AsAnswered,
+            (true, Some(proves)) => Self::Known(proves),
+            (true, None) => Self::Unknown,
+        }
+    }
+}
+
 /// Runs one operation of the device with the flow of a caller, and checks
 /// its answer and its steps. Returns whether it accepted.
 fn call(
@@ -205,6 +233,26 @@ fn call(
     platform: &mut Platform,
     steps: &[u32],
     expected: Option<bool>,
+    operation: impl FnOnce(&mut MerkleTree, &mut Platform, &mut FlowSig) -> GsBool,
+) -> bool {
+    call_verified(
+        device,
+        platform,
+        steps,
+        expected,
+        Verified::AsAnswered,
+        operation,
+    )
+}
+
+/// [`call`], where the first step is the verification of a proof and
+/// `verified` says what it records.
+fn call_verified(
+    device: &mut MerkleTree,
+    platform: &mut Platform,
+    steps: &[u32],
+    expected: Option<bool>,
+    verified: Verified,
     operation: impl FnOnce(&mut MerkleTree, &mut Platform, &mut FlowSig) -> GsBool,
 ) -> bool {
     let mut flow = FlowSig::new();
@@ -215,10 +263,22 @@ fn call(
         assert_eq!(accepted, expected, "the answer of the device");
     }
 
-    // The steps, each with the answer.
-    let mut granted = vec![(STEP_CALLER, true)];
-    granted.extend(steps.iter().map(|step| (*step, accepted)));
-    assert!(same_flow(&flow, &flow_after(&granted)), "the flow");
+    // The steps, each with the answer: but for the verification of a
+    // proof that has an answer of its own.
+    let with = |first: bool| {
+        let mut granted = vec![(STEP_CALLER, true)];
+        granted.extend(steps.iter().map(|step| (*step, accepted)));
+        if let Some(step) = granted.get_mut(1) {
+            step.1 = first;
+        }
+        flow_after(&granted)
+    };
+    let recorded = match verified {
+        Verified::AsAnswered => same_flow(&flow, &with(accepted)),
+        Verified::Known(proves) => same_flow(&flow, &with(proves)),
+        Verified::Unknown => same_flow(&flow, &with(true)) || same_flow(&flow, &with(false)),
+    };
+    assert!(recorded, "the flow");
     let path = [&[STEP_CALLER], steps].concat();
     let granted = FlowSig::expect(&path);
     if accepted {
@@ -515,13 +575,20 @@ impl Session {
                     return;
                 };
                 // The same page at another counter, as the pager does and
-                // as the full tree can follow.
+                // as the full tree can follow. At the counter that it
+                // has, it is the entry that is there: refused.
                 let new = Entry::new(old.addr, counter);
-                let expected = self.proves(old, &proof);
+                let proves = self.proves(old, &proof);
+                let expected = if old == new { Some(false) } else { proves };
                 let steps = [STEP_VERIFY, STEP_UPDATE];
-                let accepted = self.call(&steps, expected, |device, platform, flow| {
-                    device.update(platform, old, new, parsed, flow)
-                });
+                let accepted = call_verified(
+                    &mut self.device,
+                    &mut self.platform,
+                    &steps,
+                    expected,
+                    Verified::of_update(old, new, proves),
+                    |device, platform, flow| device.update(platform, old, new, parsed, flow),
+                );
                 if accepted {
                     // The last entry follows if it is the one replaced.
                     if old == self.last {
@@ -730,13 +797,15 @@ fn large(size: u32, seed: u8, input: &mut Input<'_>) {
                 }
             }
             _ => {
+                // An update to the entry that is there is refused.
                 let new = Entry::new(entry.addr, counter);
                 let steps = [STEP_VERIFY, STEP_UPDATE];
-                let accepted = call(
+                let accepted = call_verified(
                     &mut device,
                     &mut platform,
                     &steps,
-                    Some(proves),
+                    Some(proves && entry != new),
+                    Verified::of_update(entry, new, Some(proves)),
                     |d, p, f| d.update(p, entry, new, parsed, f),
                 );
                 if accepted {
