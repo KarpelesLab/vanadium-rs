@@ -49,13 +49,18 @@ yet.**
   anti-replay tree (`verify_proof`, `insert`, `update`) in an
   instruction-level simulator, for RV32IMC and for ARMv6-M Thumb, and
   faults it instruction by instruction; the hash and the setup of each
-  image are left out of the faults. The hardened code does not stop every
-  single fault, a single fault being one skipped instruction or one
-  flipped bit of an instruction: summed over seven build configurations,
-  106 still succeed on the protected images for RV32IMC and 96 for Thumb
-  (641 and 1 278 on the unprotected ones), 15 of them a skipped
-  instruction. The README of the campaign says what they are, and what
-  its own limits are.
+  image are left out of the faults. A single fault is one skipped
+  instruction or one flipped bit of an instruction. Behind a caller that
+  takes what it acts with from the flow signature, as the documentation
+  asks, no skipped instruction succeeds in any of seven build
+  configurations, and the hardened code does not stop every flipped bit:
+  4 still succeed for RV32IMC and 18 for Thumb, summed over the seven
+  (1 473 and 2 207 single faults on the unprotected images). Behind a
+  caller that keeps the word of its action in its code, 273 and 25
+  single faults succeed, one of them a skipped instruction. These are
+  the counts of one compiler and of one layout of the code, and they
+  move with both. The README of the campaign says what the faults are,
+  and what its own limits are.
 - **The rest of the perimeter is not measured.** The page request and
   commit, the memory mapper, the system-call dispatch, the halt state,
   the verdict and the start of an application are hardened in the source

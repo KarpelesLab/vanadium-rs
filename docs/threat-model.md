@@ -318,15 +318,19 @@ What exists:
   [campaign](../campaign/README.md) runs the compiled `verify_proof`,
   `insert` and `update` for RV32IMC and ARMv6-M Thumb in a simulator and
   faults them instruction by instruction; the hash and the setup of each
-  image are left out of the faults. The protected code does not stop
-  every single fault, a single fault being one skipped instruction or
-  one flipped bit of an instruction: over seven build configurations, 106
-  still succeed for RV32IMC and 96 for Thumb, against 641 and 1 278 on
-  the unprotected build. 15 of them are one skipped instruction: 4 make
-  `insert` accept on Thumb, 11 change the trusted state on RV32 with the
-  request refused. On a protected image no single inverted branch reaches
-  the goal. The README says what the residual faults are, kind by kind,
-  and what the campaign leaves out.
+  image are left out of the faults. A single fault is one skipped
+  instruction or one flipped bit of an instruction. Behind a caller that
+  takes what it acts with from the flow signature, no skipped
+  instruction succeeds, in any of seven build configurations; 4 flipped
+  bits still do for RV32IMC and 18 for Thumb, summed over the seven,
+  against 1 473 and 2 207 single faults on the unprotected build. Behind
+  a caller that keeps the word of its action in its code, 273 and 25
+  succeed, one of them a skipped instruction: how the embedder acts on
+  an answer is part of the protection. On a hardened image no single
+  inverted branch reaches the goal. These are the counts of one compiler
+  and of one layout of the code, and both move them. The README says
+  what the residual faults are, kind by kind, and what the campaign
+  leaves out.
 
 What is missing, in the words of the roadmap where it has them:
 
@@ -334,7 +338,9 @@ What is missing, in the words of the roadmap where it has them:
   commit, the mapper, the dispatcher, the halt state and the verdict, the
   start of an application
   ([milestone 8](../ROADMAP.md#8-fault-injection-evidence));
-- the residual single faults of the Merkle tree, closed or reported;
+- the single bit flips that still succeed against the Merkle tree, and
+  a report to `glitchshield` of what the campaign found in its
+  primitives;
 - any fault on hardware, and any side-channel measurement;
 - a review by a person;
 - a real platform. The only one in the repository is the software

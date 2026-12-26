@@ -292,9 +292,14 @@ Verified:
   same sequences: `tools/merkle-vectors/` runs upstream's `merkle.c` with
   proofs from upstream's host.
 
-One check has no counterpart at the same place upstream: the last entry
-is read back after it is stored, as upstream does for the root.
-Milestone 8 measures whether it pays.
+Where the tree does not do what upstream's does, both from the
+measurements of milestone 8. An update whose new entry is the old one is
+refused, where upstream's accepts it and changes nothing: the pager
+never asks for one, and it is what a commit becomes when a fault loses
+the increment of its counter. And the state has one word more, the sum
+of the size and of the last entry, which every operation checks. The
+read-back of the last entry that the port first had, which upstream has
+for the root only, closed nothing in those measurements and is gone.
 
 ## 5. Streaming VM
 
@@ -357,9 +362,9 @@ Verified, the pager alone, in unit tests with a small host:
 - 14 000 arbitrary replies and 7 000 arbitrary manifests: no panic, and
   nothing refused reaches a cache slot.
 
-With 4 slots per cache the pager is 4 888 bytes: 12 slots of 272 bytes,
-the 1 349-byte transport buffer, and 275 bytes of keys, sections, tree
-and state. The whole VM is 5 064 bytes. A run takes about 2.6 KB of
+With 4 slots per cache the pager is 4 896 bytes: 12 slots of 272 bytes,
+the 1 349-byte transport buffer, and 283 bytes of keys, sections, tree
+and state. The whole VM is 5 072 bytes. A run takes about 2.6 KB of
 stack at its deepest, a receive into a page that has to be created,
 1 349 bytes of which are the reply (thumbv6m, from the frame sizes of
 one compiler version, the platform's own functions left out).
@@ -554,22 +559,36 @@ perimeter follows.
       flip, two skips. Upstream's campaign instruments C statements; this
       one faults the compiled code.
 - [x] Firmware images of the Merkle tree for `riscv32imc` and `thumbv6m`,
-      each in a plain and a protected build: a replayed entry, a proof
-      that does not prove its entry, on `verify_proof`, `insert` and
-      `update`. A success is a request accepted, or a trusted state
-      changed by a refused one.
+      each in a plain build and in two hardened ones: a caller that
+      keeps the word of its action in its code (`_protected`), and one
+      that takes it from the flow signature (`_sealed`), which is the
+      one that is gated. A replayed entry, a proof that does not prove
+      its entry and an honest commit, on `verify_proof`, `insert` and
+      `update`. A success is a request accepted, a trusted state changed
+      by a refused one, or an honest commit accepted and not made.
 - [x] Structural checks on the generated code: no panic path outside the
       software hash, and no single inverted branch that reaches the goal
       on a protected image.
 - [x] Baselines for single-fault successes and for cost (flash, RAM,
       stack, executed instructions), with a gate.
-- [ ] The residual single faults of the Merkle tree: 15 single skipped
-      instructions still succeed over the seven build configurations
-      (4 make `insert` accept on Thumb, 11 change the state on RV32 with
-      the request refused), and a few hundred single bit flips. Each is
-      listed in the README with its instruction and source line. Close
-      what can be closed in this crate, and report the ones that are in
-      `glitchshield`'s primitives.
+- [x] The residual single faults of the Merkle tree. Behind the sealed
+      caller no skipped instruction succeeds any more, on either
+      instruction set, in any of the seven build configurations, nor in
+      three other layouts of the same code. 22 single bit flips still
+      do, 4 on RV32 and 18 on Thumb, against 3 680 on the plain images.
+      Closed in this crate: a sum of the size and of the last entry in
+      the state, the digest compared twice, the answer of a commit tied
+      to the root that is stored, the entry hashed before anything else
+      is called, an update to the same entry refused. What is left is
+      one bit of an address or of a register number in the code that
+      the compiler makes: the README lists each by kind, with its
+      instruction and its source line. A count is the count of one
+      layout and of one compiler, and the README says how far it moves
+      with either.
+- [ ] A report to `glitchshield` of what the campaign found in its
+      primitives: the kinds A1, A2, A3 and S2 of the README, and the
+      instances of its generic functions that are compiled with the
+      crate that uses them, which no check of its own build covers.
 - [ ] The same for the rest of the perimeter: the page request and commit
       of `pager` (a forged or a replayed page accepted), the mapper and
       the dispatcher of `flat` and `ecall` (host memory read or written,
@@ -577,8 +596,11 @@ perimeter follows.
       turned into a clean exit, an exit code changed), the start of an
       application (a manifest whose signature does not verify).
 - [ ] The gates in CI, with the compiler pinned. The counts depend on the
-      generated code, which moves whenever the crate changes: the
-      baselines are recorded again after each change of the sources.
+      generated code, which moves whenever the crate changes, and with
+      the compiler: the baselines are those of rustc 1.100.0, and rustc
+      1.101.0 moves one line of them. A change that touches the tree is
+      gated on the counts; for any other change the README says how to
+      read a line that moves.
 
 Done when the residual single faults of the protected build are listed
 with the source line responsible, the cost against the plain build is
@@ -617,10 +639,10 @@ published, and both are gated.
       minute a target once a week (`.github/workflows/fuzz.yml`).
 - [x] RAM budget measured on a bare-metal build and compared with rule 3:
       `docs/ram-budget.md`, with `tools/ram-budget/measure.sh` to measure
-      it again. The VM with its default caches is 5 064 bytes
-      (`1 800 + 272` a slot), 8 more of static RAM for the handler of
-      `glitchshield`, and about 2.5 to 2.8 KB of stack at the deepest of
-      a run: 7.6 to 7.9 KB together, which leaves a little over 2 KB of
+      it again. The VM with its default caches is 5 072 bytes
+      (`1 808 + 272` a slot), 8 more of static RAM for the handler of
+      `glitchshield`, and about 2.6 to 2.7 KB of stack at the deepest of
+      a run: 7.6 to 7.8 KB together, which leaves a little over 2 KB of
       the budget to the platform. The stack is computed from the frames
       of a linked image for thumbv6m; it is not measured on a device.
 - [x] Public API review for semver, before the first minor version:

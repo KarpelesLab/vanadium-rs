@@ -134,7 +134,7 @@ its keys are erased when you call `reset`.
 
 A `static` VM costs its size twice. The value that `Vm::new` makes is not
 all zeros, so the VM is in `.data` and not in `.bss`: its bytes are in
-RAM, 5 064 of them with the default caches, and their initial value is in
+RAM, 5 072 of them with the default caches, and their initial value is in
 the flash of the image as well, where the startup code copies it from.
 The [RAM budget](ram-budget.md#a-static-vm-is-in-data) measured it.
 
@@ -491,7 +491,7 @@ to end the process with status 3.
   whose two lengths the pager has just compared. Nothing reaches it
   without a fault. `tools/ram-budget/measure.sh stack` prints the count
   for each build.
-- **The stack.** A run takes 2.5 to 2.8 KB of stack besides that of your
+- **The stack.** A run takes 2.6 to 2.7 KB of stack besides that of your
   platform's functions, by a computation that was not confirmed on a
   device: see the [RAM budget](ram-budget.md#the-stack).
 

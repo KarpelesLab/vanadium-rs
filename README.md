@@ -54,7 +54,7 @@ In the repository:
 - [the integration guide](https://github.com/KarpelesLab/vanadium-rs/blob/master/docs/integration.md):
   how to put the VM in a device;
 - [the RAM budget](https://github.com/KarpelesLab/vanadium-rs/blob/master/docs/ram-budget.md),
-  measured: 5 064 bytes for the VM with its default caches;
+  measured: 5 072 bytes for the VM with its default caches;
 - [the security policy](https://github.com/KarpelesLab/vanadium-rs/blob/master/SECURITY.md):
   how to report a vulnerability, and the status of the code.
 
