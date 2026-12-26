@@ -52,7 +52,10 @@ space that leaves out the hash and the setup of the image
 
 ## Running it
 
-Needs a stable toolchain (the numbers below are for rustc 1.100.0) with
+Needs a stable toolchain (the numbers below and the baselines are for
+rustc 1.100.0: `RUSTUP_TOOLCHAIN=1.100.0` runs the gate with it where the
+stable toolchain is a later one, see
+[another compiler](#another-compiler)) with
 the targets `riscv32imc-unknown-none-elf` and `thumbv6m-none-eabi`
 (`rustup target add ...`), and crates.io for the two dependencies of the
 firmware. `llvm-addr2line` or `llvm-symbolizer`, if installed, gives the
@@ -375,6 +378,28 @@ The numbers depend on the generated code, hence on the compiler version
 (recorded in the baseline; the runner prints a note when it differs) and
 on the versions of `glitchshield` and `purecrypto` that cargo resolves:
 no lock file is checked in, as everywhere in this repository.
+
+### Another compiler
+
+The baselines are those of rustc 1.100.0. The same sources were measured
+once with rustc 1.101.0 (4fe83d837 2026-12-22), the 14 configurations,
+single faults and two consecutive skips:
+
+* No skipped instruction and no two consecutive ones succeed on a sealed
+  image, and the structure checks hold on each.
+* The bit flips of the Thumb images are as many as in the baseline, on
+  every line: 18.
+* RV32 has one more, 5 for 4: on `insert_sealed` at opt-level s, one bit
+  of the `auipc` of a call in `append` (`auipc ra, 0x1` becomes
+  `auipc ra, 0x0`) ends an honest commit with its answer and the root of
+  before ([kind S3](#what-the-successful-single-faults-are)). The other
+  lines are those of the baseline.
+
+So the gate fails on that one line with rustc 1.101.0, and passes with
+rustc 1.100.0. The baselines were not recorded again: the tables below
+are those of rustc 1.100.0, and a compiler is one more layout, as the
+[layouts](#when-a-line-moves-without-a-change-to-the-tree) of one compiler
+are.
 
 They do not depend on where the repository is checked out. The firmware
 depends on the crate through `firmware/vanadium-rs`, three links to the
@@ -1330,5 +1355,7 @@ numbers; `--cost-json FILE` writes them all for other tools.
   a count can stay the same while the faults behind it change: read the
   listing when a line moves.
 * **Compiler and dependencies.** rustc 1.100.0, `glitchshield` 0.2.0,
-  `purecrypto` 0.10.9. No lock file is checked in.
+  `purecrypto` 0.10.9. No lock file is checked in. What rustc 1.101.0
+  gives was measured for the single faults only:
+  [another compiler](#another-compiler).
 * **Opt-level 0** is not in the default list and has no baseline line.
