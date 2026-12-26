@@ -769,6 +769,10 @@ published, and both are gated.
    with `std` and `purecrypto`. The unit tests of the core have their own
    small software platform (`src/testutil.rs`), because a crate cannot
    use, in its unit tests, a crate that depends on it.
+12. **The library is `vanadium_rs`.** The package is `vanadium-rs`
+   because `vanadium` is taken on crates.io, and the library keeps the
+   name that follows from it. The crate is published under that name
+   since 0.0.0, and the documentation, the guide and the SDK use it.
 
 ## Decisions to take
 
@@ -785,10 +789,6 @@ Open questions, each to be settled in the milestone named.
 4. **Publishing the host crate.** `host/` is not published. Whoever writes
    a real host needs a packager and a page server: publish it later,
    under which name?
-5. **Library name (before milestone 1 is released).** The package is
-   `vanadium-rs` because `vanadium` is taken on crates.io, so the library
-   is `vanadium_rs`. Keep, or give the library a shorter name while
-   nobody depends on it?
 6. **Keys and the glitch handler (milestone 5).** Upstream's documented
    reaction to a detected glitch is to wipe the keys and reset, and its
    keys are in a static. Rule 2 puts them in a value the embedder owns, and the
