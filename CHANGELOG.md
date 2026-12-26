@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2](https://github.com/KarpelesLab/vanadium-rs/compare/vanadium-rs-v0.0.1...vanadium-rs-v0.0.2) - 2026-12-26
+
+### Other
+
+- what the bit flips that are left are, more exactly
+- Roadmap, docs: the tree as it is measured, and the RAM budget again
+- keep the `main` of the build script in the documentation
+- what the next compiler gives
+- an update to the entry that is there is refused
+- record the tree as it is, in the layout that the crate gives it
+- hash the entry before the state is checked
+- a request to verify or to insert has one entry
+- vm, tests: the VM is 8 bytes larger with the tree
+- record the baselines and the results of the tree as it is
+- report the way out that only a fault takes
+- refuse an update to the same entry
+- say what a caller does with an answer
+- drop two read-backs that close nothing
+- check the state again when a commit has written it
+- decide early whether an update changes the entry
+- make the two comparisons of a digest in the caller
+- answer for a commit with the root that is stored
+- gate the sealed images only
+- attack the honest commits
+- compare the digest with the root twice
+- check the sum on the protected words
+- do not verify the answer of a comparison
+- the state of the tree is one word larger
+- tie the size and the last entry in a sum
+- decide twice that the tree is empty
+- assert the decision again at the end of a block that writes
+- bound a faulted run by the longest fault-free run
+- do not read the literal pools of a Thumb image as code
+- Roadmap, SECURITY: the machine as a whole is fuzzed, milestone 7 is done
+- fuzz, CI: the two targets on the whole machine, on the API as it is
+- document the targets vm and vm_host, their runs and what they miss
+- a seed that reverses one byte of the code
+- a record of a guest can name the scratch area of the guest
+- vm_host starts again after a stop, and has every guest as a seed
+- vm compares the memory of the flat machine with the model
+- add the target vm_host, the machine on a host that lies
+- add the target vm, the machine as a whole on an honest host
+- reach the six length checks of the pager
+- Roadmap, README, threat model: the API review is in
+- say that a static pager is in .data too
+- measure what a start returns costs on the stack of a run
+- pin the public API as an embedder uses it
+- lib, docs: an overview of the crate, its stability policy, and glitchshield re-exported
+- pager, vm: a start says which application was started
+- cpu, proof: let Cpu and InvalidProof grow
+- let the commands and the requests of the protocol grow
+- the table of upstream's calls is a slice
+- flat, wire: print a machine and a request being built without guest memory
+- pager, cpu: give PagerError and Trap Display and Error
+- warn on a public type without Debug, and on a pub that nothing reaches
+- move the run loop of the two machines out of vm
+- check that no panic is linked, replay the fuzz seeds, fuzz weekly
+- count the pages of a section with no check to remove
+- add no-panic, the check of rule 6 on bare-metal images
+- keep the nodes as bytes, and cut them when they are read
+- pager, wire: walk slices and arrays with plain loops
+- one copy without a panic path, for every copy of the crate
+- count bytes and slots with arithmetic that cannot overflow
+- read the registers and shift with no check to remove
+- refuse a manifest of which two sections share a page
+
 ## [0.0.1](https://github.com/KarpelesLab/vanadium-rs/compare/vanadium-rs-v0.0.0...vanadium-rs-v0.0.1) - 2026-12-24
 
 ### Other
