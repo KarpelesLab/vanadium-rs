@@ -580,11 +580,11 @@ perimeter follows.
       the state, the digest compared twice, the answer of a commit tied
       to the root that is stored, the entry hashed before anything else
       is called, an update to the same entry refused. What is left is
-      one bit of an address or of a register number in the code that
-      the compiler makes: the README lists each by kind, with its
-      instruction and its source line. A count is the count of one
-      layout and of one compiler, and the README says how far it moves
-      with either.
+      one bit in the code that the compiler makes, most often of an
+      address or of a register number: the README lists each by kind,
+      with its instruction and its source line. A count is the count of
+      one layout and of one compiler, and the README says how far it
+      moves with either.
 - [ ] A report to `glitchshield` of what the campaign found in its
       primitives: the kinds A1, A2, A3 and S2 of the README, and the
       instances of its generic functions that are compiled with the
