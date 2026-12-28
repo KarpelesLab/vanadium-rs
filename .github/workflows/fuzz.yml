@@ -58,7 +58,7 @@ jobs:
       # The input that failed is there.
       - name: Keep what failed
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts
